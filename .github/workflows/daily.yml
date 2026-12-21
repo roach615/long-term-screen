@@ -1,7 +1,6 @@
-
 name: Daily screen
 
-# Weekday mornings: read Yahoo Finance, score the companies, publish the website.
+# Weekday mornings: read Yahoo Finance, score the companies, publish the website, send the email.
 # Holdings are never part of this. They live only in your browser.
 on:
   schedule:
@@ -34,18 +33,31 @@ jobs:
           restore-keys: yahoo-
       - name: Install
         run: pip install -r requirements.txt
+      - name: Check the scoring rules
+        run: python test_score.py
       - name: Build
-        run: python screener/build.py
+        run: python build.py
+      - name: Email the daily summary
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+        run: python email_report.py
       - name: Save Yahoo data for next time
         if: always()
         uses: actions/cache/save@v4
         with:
           path: cache
           key: yahoo-${{ github.run_id }}
+      - name: Gather the website files
+        run: |
+          mkdir _site
+          cp index.html app.js style.css _site/
+          cp -r data _site/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: _site
 
   deploy:
     needs: build

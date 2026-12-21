@@ -49,6 +49,9 @@ def build_email(s, last, today, url):
     before = {c["sym"]: c["status"] for c in (last or {}).get("companies", [])}
     new_pass = [c for c in passing if before and before.get(c["sym"]) != "VIABLE"]
     dropped = [c for c in cos if before.get(c["sym"]) == "VIABLE" and c["status"] != "VIABLE"]
+    R = s.get("rules", {})
+    timing = sorted([c for c in passing if (c.get("bandPos") is not None and c["bandPos"] <= R.get("nearLowerBand", 0.15))
+                     or (c.get("supportDist") is not None and c["supportDist"] <= R.get("nearSupportPct", 0.03))], key=lambda c: -c["score"])
     earn = sorted([c for c in cos if (d := days_to(c.get("earnings"), today)) is not None and 0 <= d <= 7], key=lambda c: c["earnings"])
     exdiv = sorted([c for c in cos if (d := days_to(c.get("exDiv"), today)) is not None and 0 <= d <= 14], key=lambda c: c["exDiv"])
 
@@ -77,6 +80,11 @@ def build_email(s, last, today, url):
     for sleeve in ("growth", "value"):
         rows = [c for c in passing if c["sleeve"] == sleeve][:6]
         parts.append(f"<h3>Top {sleeve} candidates</h3>" + (table(rows, pick_cols) if rows else "<p>None pass today. Fallback: " + e(", ".join(s["fallback"][sleeve])) + ".</p>"))
+    if timing:
+        parts.append("<h3>Passing companies near support or their lower band</h3><p style='color:#666;font-size:13px'>A timing hint only. A stock near support can still fall further.</p>"
+                     + table(timing, [("Company", lambda c: link(c["sym"])), ("Score", lambda c: c["score"]), ("Price", lambda c: money(c.get("price"))),
+                                      ("Nearest support", lambda c: f"{money(c.get('support1'))} ({pct(c.get('supportDist'))} above)"),
+                                      ("Bands", lambda c: e(c.get("band") or "–"))]))
     if earn:
         parts.append("<h3>Earnings in the next 7 days</h3>" + table(earn, [("Company", lambda c: link(c["sym"])), ("Date", lambda c: c["earnings"]), ("Result", lambda c: LABEL.get(c["status"], c["status"]))]))
     if exdiv:
@@ -84,7 +92,7 @@ def build_email(s, last, today, url):
                      + table(exdiv, [("Company", lambda c: link(c["sym"])), ("Ex-dividend", lambda c: c["exDiv"]), ("Yield", lambda c: pct(c.get("divYield")))]))
     parts.append("<p style='color:#888;font-size:12px;margin-top:20px'>Data from Yahoo Finance. Research only, not investment advice. Your account details are on the site under My accounts.</p>")
     body = "<div style='font-family:system-ui,Segoe UI,Arial,sans-serif;max-width:680px'>" + "".join(parts) + "</div>"
-    subject = f"Daily screen {today:%b %d}: {len(passing)} pass" + (f", {len(new_pass)} new" if new_pass else "") + (f", {len(earn)} earnings this week" if earn else "")
+    subject = f"Daily screen {today:%b %d}: {len(passing)} pass" + (f", {len(new_pass)} new" if new_pass else "") + (f", {len(timing)} near support" if timing else "") + (f", {len(earn)} earnings this week" if earn else "")
     return subject, body
 
 

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Long-Term Stock Screen</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>Long-Term Stock Screen</h1>
+    <p id="asof" class="muted">Loading…</p>
+  </div>
+  <nav id="tabs" role="tablist">
+    <button data-tab="overview" class="on">Overview</button>
+    <button data-tab="screener">All companies</button>
+    <button data-tab="calendar">Calendar</button>
+    <button data-tab="accounts">My accounts</button>
+    <button data-tab="about">How it works</button>
+  </nav>
+</header>
+<div id="banner"></div>
+<main>
+  <section id="overview" class="tab on"></section>
+  <section id="screener" class="tab"></section>
+  <section id="calendar" class="tab"></section>
+  <section id="accounts" class="tab"></section>
+  <section id="about" class="tab"></section>
+</main>
+<dialog id="detail"><div id="detailBody"></div></dialog>
+<footer class="muted">Data: Yahoo Finance, end of day. Research only, not investment advice. Scores are rules of thumb that have not been backtested.</footer>
+</body>
+</html>

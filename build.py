@@ -1,0 +1,343 @@
+"""Daily build: reads Yahoo Finance through yfinance, scores every company, and writes
+the website's data files. Holdings are never read or written here.
+
+Run: python screener/build.py
+"""
+import datetime as dt
+import json
+import math
+import sys
+import time
+from pathlib import Path
+
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).parent))
+import score  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+CFG = json.loads((ROOT / "config.json").read_text())
+CACHE = ROOT / "cache"
+OUT = ROOT / "site" / "data"
+TODAY = dt.date.today()
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def clean(x):
+    """Make values JSON-safe: NaN and numpy types become plain Python."""
+    if isinstance(x, dict):
+        return {k: clean(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [clean(v) for v in x]
+    if hasattr(x, "item"):
+        x = x.item()
+    if isinstance(x, float) and (math.isnan(x) or math.isinf(x)):
+        return None
+    if isinstance(x, (dt.date, dt.datetime, pd.Timestamp)):
+        return x.isoformat()[:10]
+    return x
+
+
+def retry(fn, what):
+    """Yahoo sometimes rate-limits; wait and try again a few times."""
+    for i, wait in enumerate([0, 20, 60, 150]):
+        if wait:
+            log(f"    retrying {what} in {wait}s")
+            time.sleep(wait)
+        try:
+            out = fn()
+            time.sleep(CFG["requestPauseSeconds"])
+            return out
+        except Exception as e:  # noqa: BLE001 - any Yahoo failure gets the same treatment
+            err = e
+    raise RuntimeError(f"{what}: {err}")
+
+
+# ---------- reading Yahoo's tables ----------
+
+def row(df, names):
+    """First matching row of a yfinance statement, as a Series (newest column first)."""
+    if df is None or getattr(df, "empty", True):
+        return None
+    for n in names:
+        if n in df.index:
+            s = df.loc[n]
+            s = s[~s.isna()]
+            return s if len(s) else None
+    return None
+
+
+def first(df, names):
+    s = row(df, names)
+    return float(s.iloc[0]) if s is not None else None
+
+
+def cagr(series, years):
+    """series newest first."""
+    if series is None or len(series) < years + 1:
+        return None
+    a, b = float(series.iloc[years]), float(series.iloc[0])
+    return (b / a) ** (1 / years) - 1 if a > 0 and b > 0 else None
+
+
+REV = ["Total Revenue", "Operating Revenue", "Revenue"]
+NI = ["Net Income Common Stockholders", "Net Income", "Net Income From Continuing Operation Net Minority Interest"]
+OPI = ["Operating Income", "Total Operating Income As Reported"]
+EBITDA = ["EBITDA", "Normalized EBITDA"]
+SHARES = ["Diluted Average Shares", "Basic Average Shares"]
+CFO = ["Operating Cash Flow", "Cash Flow From Continuing Operating Activities"]
+CAPEX = ["Capital Expenditure"]
+FCF = ["Free Cash Flow"]
+DIVPAID = ["Cash Dividends Paid", "Common Stock Dividend Paid"]
+DEBT = ["Total Debt"]
+CASH = ["Cash And Cash Equivalents", "Cash Cash Equivalents And Short Term Investments"]
+EQUITY = ["Stockholders Equity", "Common Stock Equity"]
+ASSETS = ["Total Assets"]
+
+
+def ttm_table(t, kind):
+    """Trailing 12 months: Yahoo's own TTM table, else the last 4 quarters, else the last year."""
+    try:
+        df = getattr(t, f"ttm_{kind}")
+        if df is not None and not df.empty:
+            return df
+    except Exception:  # noqa: BLE001
+        pass
+    q = getattr(t, f"quarterly_{kind}")
+    if q is not None and not q.empty and q.shape[1] >= 4:
+        return q.iloc[:, :4].sum(axis=1, min_count=4).to_frame()
+    return getattr(t, kind)
+
+
+def fundamentals(t):
+    inc, cf, bs = t.income_stmt, t.cashflow, t.balance_sheet
+    tinc, tcf = ttm_table(t, "income_stmt"), ttm_table(t, "cashflow")
+    qbs = t.quarterly_balance_sheet
+    bal = qbs if qbs is not None and not qbs.empty else bs
+    rev_y, ni_y, sh_y = row(inc, REV), row(inc, NI), row(inc, SHARES)
+    return clean({
+        "fetched": TODAY.isoformat(),
+        "periodEnd": str(bal.columns[0])[:10] if bal is not None and not bal.empty else None,
+        "revenue": first(tinc, REV), "netIncome": first(tinc, NI), "opIncome": first(tinc, OPI),
+        "ebitda": first(tinc, EBITDA), "cfo": first(tcf, CFO), "capex": first(tcf, CAPEX),
+        "fcf": first(tcf, FCF), "divPaid": first(tcf, DIVPAID),
+        "debt": first(bal, DEBT), "cash": first(bal, CASH), "equity": first(bal, EQUITY), "assets": first(bal, ASSETS),
+        "years": [str(c)[:10] for c in (inc.columns if inc is not None and not inc.empty else [])],
+        "revY": [None if pd.isna(v) else float(v) for v in (row(inc, REV) if rev_y is not None else [])],
+        "niY": [None if pd.isna(v) else float(v) for v in (ni_y if ni_y is not None else [])],
+        "revYDates": [str(i)[:10] for i in (rev_y.index if rev_y is not None else [])],
+        "niYDates": [str(i)[:10] for i in (ni_y.index if ni_y is not None else [])],
+        "sharesY": {str(i)[:10]: float(v) for i, v in (sh_y.items() if sh_y is not None else [])},
+        "opIncY": [float(v) for v in (row(inc, OPI) if row(inc, OPI) is not None else [])],
+    })
+
+
+def calendar(t):
+    out = {}
+    try:
+        c = t.calendar or {}
+    except Exception:  # noqa: BLE001
+        return out
+    e = c.get("Earnings Date")
+    if isinstance(e, (list, tuple)) and e:
+        out["earnings"] = clean(e[0])
+    elif e:
+        out["earnings"] = clean(e)
+    for k, name in [("Ex-Dividend Date", "exDiv"), ("Dividend Date", "payDate")]:
+        if c.get(k):
+            out[name] = clean(c[k])
+    return out
+
+
+def fetch(sym, cached):
+    import yfinance as yf
+    t = yf.Ticker(sym.replace(".", "-"))
+    hist = retry(lambda: t.history(period="6y", interval="1d", auto_adjust=False, actions=True), f"{sym} prices")
+    if hist is None or hist.empty:
+        raise RuntimeError(f"{sym}: no prices")
+    hist.index = hist.index.tz_localize(None)
+    info = retry(lambda: t.info or {}, f"{sym} profile")
+    cal = retry(lambda: calendar(t), f"{sym} calendar")
+    fund = cached.get("fund")
+    fresh = fund and (TODAY - dt.date.fromisoformat(fund["fetched"])).days < CFG["rules"]["fundamentalsMaxAgeDays"]
+    is_etf = sym in CFG["etfs"]
+    if not is_etf and not fresh:
+        fund = retry(lambda: fundamentals(t), f"{sym} financials")
+    close = hist["Close"].dropna()
+    divs = hist["Dividends"][hist["Dividends"] > 0] if "Dividends" in hist else pd.Series(dtype=float)
+    weekly = close.resample("W-FRI").last().dropna().iloc[-262:]
+    return clean({
+        "sym": sym, "updated": TODAY.isoformat(), "fund": fund, "calendar": cal,
+        "info": {k: info.get(k) for k in ["longName", "shortName", "sector", "industry", "marketCap", "sharesOutstanding",
+                                         "targetMeanPrice", "recommendationKey", "numberOfAnalystOpinions", "beta", "forwardPE",
+                                         "fullTimeEmployees", "website", "quoteType", "netExpenseRatio", "totalAssets"]},
+        "price": float(close.iloc[-1]), "priceDate": close.index[-1].date().isoformat(),
+        "dailyClose": {d.date().isoformat(): float(v) for d, v in close.iloc[-1600:].items()},
+        "weekly": [[d.date().isoformat(), round(float(v), 2)] for d, v in weekly.items()],
+        "dividends": [[d.date().isoformat(), float(v)] for d, v in divs.items()],
+        "hi52": float(close.iloc[-252:].max()), "lo52": float(close.iloc[-252:].min()),
+    })
+
+
+# ---------- metrics from the raw data ----------
+
+def close_on(daily, date):
+    keys = [k for k in daily if k <= date]
+    return daily[max(keys)] if keys else None
+
+
+def dividend_stats(divs, price):
+    if not divs:
+        return {"dps": 0, "yearsOfIncreases": 0, "divCagr5": None, "byYear": {}}
+    last = dt.date.fromisoformat(divs[-1][0])
+    cut = (TODAY - dt.timedelta(days=365)).isoformat()
+    dps = sum(v for d, v in divs if d > cut)
+    by, top = {}, {}
+    for d, v in divs:
+        y = int(d[:4])
+        by[y] = by.get(y, 0) + v
+        top[y] = max(top.get(y, 0), v)
+    # Raises are counted on the largest regular payment each year, so a payment that slips
+    # into the next calendar year doesn't look like a cut. A one-time special dividend can still skew it.
+    full = sorted(y for y in top if y < TODAY.year)
+    streak = 0
+    for i in range(len(full) - 1, 0, -1):
+        if full[i] - 1 == full[i - 1] and top[full[i]] > top[full[i - 1]] * 1.001:
+            streak += 1
+        else:
+            break
+    c5 = None
+    if len(full) >= 6 and top[full[-6]] > 0:
+        c5 = (top[full[-1]] / top[full[-6]]) ** (1 / 5) - 1
+    if (TODAY - last).days > 400:
+        dps = 0
+    return {"dps": dps, "yearsOfIncreases": streak, "divCagr5": c5, "byYear": {str(k): round(v, 4) for k, v in by.items()}}
+
+
+def metrics(raw):
+    f, info, price = raw.get("fund") or {}, raw["info"], raw["price"]
+    cap = info.get("marketCap") or ((info.get("sharesOutstanding") or 0) * price) or None
+    ni, cfo, fcf, rev = f.get("netIncome"), f.get("cfo"), f.get("fcf"), f.get("revenue")
+    if fcf is None and cfo is not None:
+        fcf = cfo + (f.get("capex") or 0)
+    debt, cash, eq, assets = f.get("debt"), f.get("cash") or 0, f.get("equity"), f.get("assets")
+    ebitda = f.get("ebitda")
+    if ebitda is None and f.get("opIncome") is not None:
+        ebitda = f["opIncome"]
+    ds = dividend_stats(raw.get("dividends") or [], price)
+    div_paid = -f["divPaid"] if f.get("divPaid") else (ds["dps"] * cap / price if cap and ds["dps"] else 0)
+    pays = ds["dps"] > 0
+
+    # P/E at each past fiscal year end, from today's value scaled by price and share-count change.
+    pe_hist = []
+    years, nis = f.get("niYDates") or [], f.get("niY") or []
+    sh = f.get("sharesY") or {}
+    sh_now = sh.get(years[0]) if years else None
+    for d, n in zip(years, nis):
+        p = close_on(raw.get("dailyClose") or {}, d)
+        if not (p and n and n > 0 and cap):
+            continue
+        ratio = (sh.get(d) / sh_now) if sh_now and sh.get(d) else 1
+        if not (1 / 3 < ratio < 3):
+            ratio = 1
+        pe_hist.append(cap * (p / price) * ratio / n)
+    pe = cap / ni if cap and ni and ni > 0 else None
+    med = sorted(pe_hist)[len(pe_hist) // 2] if len(pe_hist) >= 3 else None
+    revs = pd.Series(f.get("revY") or [], dtype=float).dropna()
+    nisr = pd.Series([x for x in nis if x is not None], dtype=float)
+    return clean({
+        "name": info.get("longName") or info.get("shortName") or raw["sym"],
+        "sector": info.get("sector"), "industry": info.get("industry"),
+        "price": price, "asOf": raw["priceDate"], "dataThrough": f.get("periodEnd"),
+        "annualReports": len(nis), "netIncome": ni, "fcf": fcf, "cfo": cfo, "revenue": rev, "cap": cap,
+        "revCagr": cagr(revs, 3) if len(revs) >= 4 else cagr(revs, len(revs) - 1) if len(revs) >= 3 else None,
+        "niCagr": cagr(nisr, 3) if len(nisr) >= 4 else None,
+        "opMargin": f["opIncome"] / rev if f.get("opIncome") is not None and rev else None,
+        "roic": f["opIncome"] * 0.79 / (eq + (debt or 0) - cash) if f.get("opIncome") is not None and eq and eq + (debt or 0) - cash > 0 else None,
+        "roe": ni / eq if ni is not None and eq and eq > 0 else None,
+        "equityToAssets": eq / assets if eq is not None and assets else None,
+        "netDebtToEbitda": ((debt or 0) - cash) / ebitda if ebitda and ebitda > 0 and debt is not None else None,
+        "debtToEquity": (debt or 0) / eq if eq and eq > 0 else None,
+        "pe": pe, "medPE": med, "peVsOwn": pe / med if pe and med else None,
+        "fcfYield": fcf / cap if cap and fcf is not None else None,
+        "cfoYield": cfo / cap if cap and cfo is not None else None,
+        "paysDividend": pays, "dps": ds["dps"], "divYield": ds["dps"] / price if price else None,
+        "payout": div_paid / ni if pays and ni and ni > 0 else None,
+        "fcfPayout": div_paid / fcf if pays and fcf and fcf > 0 else None,
+        "cfoPayout": div_paid / cfo if pays and cfo and cfo > 0 else None,
+        "divCagr5": ds["divCagr5"], "yearsOfIncreases": ds["yearsOfIncreases"],
+        "earnings": raw["calendar"].get("earnings"), "exDiv": raw["calendar"].get("exDiv"), "payDate": raw["calendar"].get("payDate"),
+        "target": info.get("targetMeanPrice"), "rating": info.get("recommendationKey"), "analysts": info.get("numberOfAnalystOpinions"),
+        "beta": info.get("beta"), "forwardPE": info.get("forwardPE"),
+        "hi52": raw.get("hi52"), "lo52": raw.get("lo52"),
+    }), ds
+
+
+def main():
+    CACHE.mkdir(exist_ok=True)
+    (OUT / "t").mkdir(parents=True, exist_ok=True)
+    tickers = list(dict.fromkeys(CFG["universe"] + list(CFG["etfs"])))
+    raws, errors, stale = {}, [], []
+    for i, sym in enumerate(tickers, 1):
+        log(f"[{i}/{len(tickers)}] {sym}")
+        cf = CACHE / f"{sym}.json"
+        cached = json.loads(cf.read_text()) if cf.exists() else {}
+        try:
+            raws[sym] = fetch(sym, cached)
+            cf.write_text(json.dumps(raws[sym]))
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{sym}: {e}")
+            if cached:
+                raws[sym] = cached
+                stale.append(sym)
+
+    rows, cards, divinfo = {}, {}, {}
+    for sym in CFG["universe"]:
+        if sym not in raws or sym in CFG["doNotRate"]:
+            continue
+        m, ds = metrics(raws[sym])
+        rows[sym], divinfo[sym] = m, ds
+        cards[sym] = score.evaluate(sym, m, CFG)
+    keys = ["revCagr", "opMargin", "roic", "pe", "divYield", "payout", "netDebtToEbitda", "fcfYield"]
+    med = score.sector_medians(rows, keys)
+
+    for sym, m in rows.items():
+        r = raws[sym]
+        f = r.get("fund") or {}
+        detail = {**cards[sym], "m": m, "peers": score.peers(sym, rows),
+                  "weekly": r["weekly"], "divByYear": divinfo[sym]["byYear"],
+                  "revY": list(zip(f.get("revYDates") or [], f.get("revY") or [])),
+                  "niY": list(zip(f.get("niYDates") or [], f.get("niY") or [])),
+                  "sectorMedian": med.get(m.get("sector"))}
+        (OUT / "t" / f"{sym}.json").write_text(json.dumps(clean(detail)))
+
+    etfs = {s: clean({"price": raws[s]["price"], "asOf": raws[s]["priceDate"], "name": raws[s]["info"].get("longName"),
+                      "divYield": dividend_stats(raws[s]["dividends"], raws[s]["price"])["dps"] / raws[s]["price"],
+                      "expense": raws[s]["info"].get("netExpenseRatio"), "weekly": raws[s]["weekly"][-104:],
+                      **CFG["etfs"][s]}) for s in CFG["etfs"] if s in raws}
+    rated = len(rows)
+    summary = {
+        "built": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"),
+        "asOf": max((m["asOf"] for m in rows.values()), default=None),
+        "broken": rated < len(CFG["universe"]) * 0.8,
+        "rules": CFG["rules"], "fallback": CFG["fallback"], "doNotRate": CFG["doNotRate"],
+        "companies": [{**{k: v for k, v in cards[s].items() if k != "parts"}, "parts": cards[s]["parts"],
+                       **{k: rows[s].get(k) for k in ["name", "sector", "industry", "price", "cap", "revCagr", "pe", "medPE", "divYield",
+                                                       "payout", "yearsOfIncreases", "earnings", "exDiv", "payDate", "netDebtToEbitda",
+                                                       "target", "rating", "hi52", "lo52", "opMargin"]}}
+                      for s in rows],
+        "etfs": etfs, "sectorMedians": med,
+        "stale": stale, "errors": errors,
+    }
+    (OUT / "summary.json").write_text(json.dumps(clean(summary)))
+    log(f"Rated {rated} companies; {len(errors)} errors; {len(stale)} used saved data.")
+    if summary["broken"]:
+        log("Too many companies failed to load. The site shows a warning.")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

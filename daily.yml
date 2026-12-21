@@ -1,0 +1,57 @@
+name: Daily screen
+
+# Weekday mornings: read Yahoo Finance, score the companies, publish the website.
+# Holdings are never part of this. They live only in your browser.
+on:
+  schedule:
+    - cron: "10 11 * * 1-5"   # 5:10 AM Central in winter, 6:10 AM in summer. GitHub may start it late.
+  workflow_dispatch:           # "Run workflow" button for a manual run
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Restore saved Yahoo data
+        uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: yahoo-${{ github.run_id }}
+          restore-keys: yahoo-
+      - name: Install
+        run: pip install -r requirements.txt
+      - name: Build
+        run: python screener/build.py
+      - name: Save Yahoo data for next time
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: cache
+          key: yahoo-${{ github.run_id }}
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

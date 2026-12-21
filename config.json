@@ -1,0 +1,229 @@
+{
+ "rules": {
+  "growthTarget": 0.7,
+  "stockCap": 0.07,
+  "etfCap": 0.2,
+  "etfWarn": 0.15,
+  "capsStartAt": 5000,
+  "minBuy": 50,
+  "buyScore": 70,
+  "minCoverage": 0.7,
+  "growthSleeveMinRevenueCagr": 0.08,
+  "minAnnualReports": 4,
+  "harvestMinLoss": 50,
+  "harvestMinPercent": 0.05,
+  "fundamentalsMaxAgeDays": 7
+ },
+ "sectorRules": {
+  "standard": {
+   "maxPayout": 0.75,
+   "maxNetDebtToEbitda": 4
+  },
+  "financial": {
+   "maxPayout": 0.75,
+   "minEquityToAssets": 0.05
+  },
+  "reit": {
+   "maxPayoutOfCashFlow": 0.85,
+   "maxNetDebtToEbitda": 7
+  },
+  "utility": {
+   "maxPayout": 0.75,
+   "maxNetDebtToEbitda": 6
+  }
+ },
+ "weights": {
+  "growth": {
+   "growth": 35,
+   "quality": 30,
+   "balance": 15,
+   "price": 15,
+   "dividend": 5
+  },
+  "value": {
+   "growth": 15,
+   "quality": 20,
+   "balance": 20,
+   "price": 25,
+   "dividend": 20
+  }
+ },
+ "financialIndustries": [
+  "Banks",
+  "Capital Markets",
+  "Insurance",
+  "Asset Management",
+  "Financial Conglomerates"
+ ],
+ "typeOverride": {
+  "AXP": "financial"
+ },
+ "fallback": {
+  "growth": [
+   "SCHG",
+   "VOO",
+   "QQQM",
+   "SPYM"
+  ],
+  "value": [
+   "SCHD"
+  ]
+ },
+ "etfs": {
+  "SCHD": {
+   "growthShare": 0,
+   "broad": true,
+   "index": "Dividend 100"
+  },
+  "VIG": {
+   "growthShare": 0,
+   "broad": true,
+   "index": "Dividend growers"
+  },
+  "SCHG": {
+   "growthShare": 1,
+   "broad": true,
+   "index": "US large growth"
+  },
+  "VUG": {
+   "growthShare": 1,
+   "broad": true,
+   "index": "US large growth"
+  },
+  "QQQ": {
+   "growthShare": 1,
+   "broad": true,
+   "index": "Nasdaq-100"
+  },
+  "QQQM": {
+   "growthShare": 1,
+   "broad": true,
+   "index": "Nasdaq-100"
+  },
+  "VOO": {
+   "growthShare": 0.5,
+   "broad": true,
+   "index": "S&P 500"
+  },
+  "SPY": {
+   "growthShare": 0.5,
+   "broad": true,
+   "index": "S&P 500"
+  },
+  "SPYM": {
+   "growthShare": 0.5,
+   "broad": true,
+   "index": "S&P 500"
+  },
+  "XLK": {
+   "growthShare": 1,
+   "broad": false,
+   "index": "Technology sector"
+  }
+ },
+ "doNotRate": [
+  "ANT"
+ ],
+ "universe": [
+  "AAPL",
+  "MSFT",
+  "NVDA",
+  "AVGO",
+  "GOOGL",
+  "AMZN",
+  "META",
+  "V",
+  "MA",
+  "COST",
+  "LLY",
+  "INTU",
+  "ADBE",
+  "NOW",
+  "ORCL",
+  "TXN",
+  "QCOM",
+  "AMAT",
+  "LRCX",
+  "KLAC",
+  "ISRG",
+  "TMO",
+  "DHR",
+  "SYK",
+  "ABT",
+  "JNJ",
+  "MRK",
+  "PFE",
+  "ABBV",
+  "AMGN",
+  "UNP",
+  "HON",
+  "ITW",
+  "CAT",
+  "DE",
+  "ETN",
+  "PH",
+  "EMR",
+  "GWW",
+  "FAST",
+  "CTAS",
+  "ADP",
+  "WM",
+  "ROP",
+  "SHW",
+  "LIN",
+  "APD",
+  "ECL",
+  "NUE",
+  "PKG",
+  "HD",
+  "LOW",
+  "TJX",
+  "MCD",
+  "SBUX",
+  "NKE",
+  "WMT",
+  "TGT",
+  "PG",
+  "KO",
+  "PEP",
+  "KMB",
+  "CL",
+  "MKC",
+  "BF.B",
+  "XOM",
+  "CVX",
+  "NEE",
+  "TROW",
+  "UVV",
+  "SPCX",
+  "JBL",
+  "JPM",
+  "MS",
+  "BAC",
+  "GS",
+  "AXP",
+  "SCHW",
+  "PGR",
+  "CB",
+  "TRV",
+  "BLK",
+  "SPGI",
+  "O",
+  "PLD",
+  "AMT",
+  "PSA",
+  "SO",
+  "DUK",
+  "WEC",
+  "AEP",
+  "VZ",
+  "T",
+  "CMCSA",
+  "DIS",
+  "NFLX",
+  "COP",
+  "EOG",
+  "FCX"
+ ],
+ "requestPauseSeconds": 1.0
+}

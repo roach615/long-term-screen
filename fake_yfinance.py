@@ -29,7 +29,15 @@ class Ticker:
                      "targetMeanPrice": 110, "recommendationKey": "buy", "numberOfAnalystOpinions": 20, "beta": 1.0, "netExpenseRatio": 0.04}
         self.calendar = {"Earnings Date": [dt.date(2026, 12, 20) + dt.timedelta(days=int(_r(sym, "e") * 50))],
                          "Ex-Dividend Date": dt.date(2026, 12, 20) + dt.timedelta(days=int(_r(sym, "x") * 40)) if pay else None}
-        for k in ["quarterly_income_stmt", "quarterly_cashflow"]: setattr(self, k, pd.DataFrame())
+        qd = [pd.Timestamp(d) for d in ("2026-09-30", "2026-06-30", "2026-03-31", "2025-12-31")]
+        self.quarterly_income_stmt = pd.DataFrame({d: (self.income_stmt.iloc[:, 0] * (1 + g) / 4) for d in qd})
+        self.quarterly_cashflow = pd.DataFrame({d: (self.cashflow.iloc[:, 0] * (1 + g) / 4) for d in qd})
+        if _r(sym, "t") < 0.3:  # some companies: Yahoo's TTM table lacks the rows
+            self.ttm_income_stmt = pd.DataFrame({qd[0]: {"Something Else": 1.0}})
+            self.ttm_cashflow = pd.DataFrame()
+        if _r(sym, "z") < 0.1:  # some: no debt lines at all
+            self.balance_sheet = self.balance_sheet.drop(index="Total Debt")
+            self.quarterly_balance_sheet = self.quarterly_balance_sheet.drop(index="Total Debt")
     def history(self, **kw):
         idx = pd.bdate_range("2021-01-04", "2026-12-18")
         t = np.arange(len(idx)) / 252
@@ -37,4 +45,11 @@ class Ticker:
         div = np.zeros(len(idx))
         if self.pay:
             for i in range(30, len(idx), 63): div[i] = 0.5 * (1.06 ** t[i])
-        return pd.DataFrame({"Close": close, "Dividends": div}, index=idx.tz_localize("America/New_York"))
+        wig = 1 + 0.03 * np.sin(t * 25 + _r(self.sym, "w") * 6)
+        close = close * wig
+        return pd.DataFrame({"Close": close, "High": close * 1.01, "Low": close * 0.99, "Dividends": div}, index=idx.tz_localize("America/New_York"))
+    @property
+    def dividends(self):
+        if not self.pay: return pd.Series(dtype=float)
+        idx = pd.date_range("1990-03-15", "2026-11-15", freq="QS-MAR").tz_localize("America/New_York")
+        return pd.Series([0.1 * 1.06 ** (i // 4) for i in range(len(idx))], index=idx)

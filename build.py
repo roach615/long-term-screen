@@ -219,6 +219,9 @@ def fetch(sym, cached):
         "price": float(close.iloc[-1]), "priceDate": close.index[-1].date().isoformat(),
         "dailyClose": {d.date().isoformat(): float(v) for d, v in close.iloc[-1600:].items()},
         "weekly": [[d.date().isoformat(), round(float(v), 2)] for d, v in weekly.items()],
+        "ohlc": [[d.date().isoformat(), round(float(h), 4), round(float(l), 4), round(float(c), 4)]
+                 for d, h, l, c in zip(hist.index[-460:], hist["High"].iloc[-460:], hist["Low"].iloc[-460:], hist["Close"].iloc[-460:])
+                 if not (pd.isna(h) or pd.isna(l) or pd.isna(c))] if {"High", "Low"} <= set(hist.columns) else [],
         "dividends": [[d.date().isoformat(), float(v)] for d, v in divs.items()],
         "hi52": float(close.iloc[-252:].max()), "lo52": float(close.iloc[-252:].min()),
     })
@@ -257,6 +260,64 @@ def dividend_stats(divs, price):
     if (TODAY - last).days > 400:
         dps = 0
     return {"dps": dps, "yearsOfIncreases": streak, "divCagr5": c5, "byYear": {str(k): round(v, 4) for k, v in by.items()}}
+
+
+def technicals(raw):
+    """Bollinger Bands (20 days, 2 standard deviations), 50/200-day averages, and support and
+    resistance from recent turning points. For timing only; not part of the score."""
+    rows = raw.get("ohlc") or []
+    if len(rows) < 60:
+        return None
+    df = pd.DataFrame(rows, columns=["d", "h", "l", "c"]).set_index("d")
+    c = df["c"]
+    mid = c.rolling(20).mean()
+    sd = c.rolling(20).std(ddof=0)
+    up, lo = mid + 2 * sd, mid - 2 * sd
+    s50, s200 = c.rolling(50).mean(), c.rolling(200).mean()
+    price = float(c.iloc[-1])
+    band_pos = (price - lo.iloc[-1]) / (up.iloc[-1] - lo.iloc[-1]) if up.iloc[-1] > lo.iloc[-1] else None
+
+    # Turning points over the last year: a low that is the lowest of the 5 days on each side.
+    last = df.iloc[-252:]
+    w = 5
+    lows = [float(last["l"].iloc[i]) for i in range(w, len(last) - w) if last["l"].iloc[i] == last["l"].iloc[i - w:i + w + 1].min()]
+    highs = [float(last["h"].iloc[i]) for i in range(w, len(last) - w) if last["h"].iloc[i] == last["h"].iloc[i - w:i + w + 1].max()]
+
+    def cluster(levels):
+        """Merge levels within 2% of each other; more touches make a stronger level."""
+        out = []
+        for v in sorted(levels):
+            if out and v <= out[-1]["level"] * 1.02:
+                g = out[-1]
+                g["level"] = (g["level"] * g["touches"] + v) / (g["touches"] + 1)
+                g["touches"] += 1
+            else:
+                out.append({"level": v, "touches": 1})
+        return out
+
+    sup = sorted([g for g in cluster(lows) if g["level"] < price * 0.995], key=lambda g: -g["level"])[:3]
+    res = sorted([g for g in cluster(highs) if g["level"] > price * 1.005], key=lambda g: g["level"])[:2]
+    if not sup and len(last):
+        sup = [{"level": float(last["l"].min()), "touches": 1}]
+    near = sup[0]["level"] if sup else None
+    n = 252
+    return clean({
+        "bandPos": band_pos, "bandWidth": (up.iloc[-1] - lo.iloc[-1]) / mid.iloc[-1] if mid.iloc[-1] else None,
+        "sma50": s50.iloc[-1], "sma200": s200.iloc[-1] if len(c) >= 200 else None,
+        "support": [{"level": round(g["level"], 2), "touches": g["touches"]} for g in sup],
+        "resistance": [{"level": round(g["level"], 2), "touches": g["touches"]} for g in res],
+        "supportDist": price / near - 1 if near else None,
+        "chart": {"d": list(c.index[-n:]), "c": [round(x, 2) for x in c.iloc[-n:]],
+                  "up": [None if pd.isna(x) else round(x, 2) for x in up.iloc[-n:]], "mid": [None if pd.isna(x) else round(x, 2) for x in mid.iloc[-n:]],
+                  "lo": [None if pd.isna(x) else round(x, 2) for x in lo.iloc[-n:]], "s50": [None if pd.isna(x) else round(x, 2) for x in s50.iloc[-n:]],
+                  "s200": [None if pd.isna(x) else round(x, 2) for x in s200.iloc[-n:]]},
+    })
+
+
+def band_label(p):
+    if p is None:
+        return None
+    return "Below lower band" if p < 0 else "Near lower band" if p <= 0.15 else "Above upper band" if p > 1 else "Near upper band" if p >= 0.85 else "Middle of bands"
 
 
 def metrics(raw):
@@ -336,12 +397,16 @@ def main():
                 raws[sym] = cached
                 stale.append(sym)
 
-    rows, cards, divinfo = {}, {}, {}
+    rows, cards, divinfo, techs = {}, {}, {}, {}
     for sym in CFG["universe"]:
         if sym not in raws or sym in CFG["doNotRate"]:
             continue
         m, ds = metrics(raws[sym])
-        rows[sym], divinfo[sym] = m, ds
+        tech = technicals(raws[sym])
+        if tech:
+            m.update({"bandPos": tech["bandPos"], "band": band_label(tech["bandPos"]), "supportDist": tech["supportDist"],
+                      "support1": tech["support"][0]["level"] if tech["support"] else None, "sma50": tech["sma50"], "sma200": tech["sma200"]})
+        rows[sym], divinfo[sym], techs[sym] = m, ds, tech
         cards[sym] = score.evaluate(sym, m, CFG)
     keys = ["revCagr", "opMargin", "roic", "pe", "divYield", "payout", "netDebtToEbitda", "fcfYield"]
     med = score.sector_medians(rows, keys)
@@ -353,7 +418,7 @@ def main():
                   "weekly": r["weekly"], "divByYear": divinfo[sym]["byYear"],
                   "revY": list(zip(f.get("revYDates") or [], f.get("revY") or [])),
                   "niY": list(zip(f.get("niYDates") or [], f.get("niY") or [])),
-                  "sectorMedian": med.get(m.get("sector"))}
+                  "sectorMedian": med.get(m.get("sector")), "tech": techs.get(sym)}
         (OUT / "t" / f"{sym}.json").write_text(json.dumps(clean(detail)))
 
     etfs = {s: clean({"price": raws[s]["price"], "asOf": raws[s]["priceDate"], "name": raws[s]["info"].get("longName"),
@@ -369,7 +434,8 @@ def main():
         "companies": [{**{k: v for k, v in cards[s].items() if k != "parts"}, "parts": cards[s]["parts"],
                        **{k: rows[s].get(k) for k in ["name", "sector", "industry", "price", "cap", "revCagr", "pe", "medPE", "divYield",
                                                        "payout", "yearsOfIncreases", "earnings", "exDiv", "payDate", "netDebtToEbitda",
-                                                       "target", "rating", "hi52", "lo52", "opMargin"]}}
+                                                       "target", "rating", "hi52", "lo52", "opMargin",
+                                                       "bandPos", "band", "supportDist", "support1", "sma50", "sma200"]}}
                       for s in rows],
         "etfs": etfs, "sectorMedians": med,
         "stale": stale, "errors": errors,

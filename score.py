@@ -81,6 +81,8 @@ def evaluate(sym, m, cfg):
         elif (m.get("payout") or 0) > S["maxPayout"]:
             fails.append(f"dividend is {m['payout']:.0%} of profit")
 
+    if m.get("noDebtLines"):
+        notes.append("Yahoo shows no debt; confirm")
     issues = sanity(m)
     young = (m.get("annualReports") or 0) < R["minAnnualReports"]
     if young:

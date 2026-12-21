@@ -112,19 +112,55 @@ def ttm_table(t, kind):
     return getattr(t, kind)
 
 
+FUND_VERSION = 2  # bump to make every company's saved financials refresh
+
+
+def safe(fn):
+    try:
+        df = fn()
+        return df if df is not None and not df.empty else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def flow(names, ttm, quarterly, annual):
+    """A 12-month figure: Yahoo's TTM row, else the last 4 quarters added up, else the last full year."""
+    v = first(ttm, names)
+    if v is not None:
+        return v
+    s = row(quarterly, names)
+    if s is not None and len(s) >= 4:
+        return float(s.iloc[:4].sum())
+    return first(annual, names)
+
+
 def fundamentals(t):
     inc, cf, bs = t.income_stmt, t.cashflow, t.balance_sheet
-    tinc, tcf = ttm_table(t, "income_stmt"), ttm_table(t, "cashflow")
-    qbs = t.quarterly_balance_sheet
-    bal = qbs if qbs is not None and not qbs.empty else bs
+    tinc, tcf = safe(lambda: t.ttm_income_stmt), safe(lambda: t.ttm_cashflow)
+    qinc, qcf, qbs = safe(lambda: t.quarterly_income_stmt), safe(lambda: t.quarterly_cashflow), safe(lambda: t.quarterly_balance_sheet)
+
+    def bal(names):
+        v = first(qbs, names)
+        return v if v is not None else first(bs, names)
+
+    debt = bal(DEBT)
+    if debt is None:
+        parts = [bal(["Long Term Debt", "Long Term Debt And Capital Lease Obligation"]), bal(["Current Debt", "Current Debt And Capital Lease Obligation"])]
+        if any(p is not None for p in parts):
+            debt = sum(p or 0 for p in parts)
+        elif bal(EQUITY) is not None:
+            debt = 0.0  # a balance sheet with no debt lines: treated as no debt, and noted
+    ref = qbs if qbs is not None else bs
     rev_y, ni_y, sh_y = row(inc, REV), row(inc, NI), row(inc, SHARES)
     return clean({
         "fetched": TODAY.isoformat(),
-        "periodEnd": str(bal.columns[0])[:10] if bal is not None and not bal.empty else None,
-        "revenue": first(tinc, REV), "netIncome": first(tinc, NI), "opIncome": first(tinc, OPI),
-        "ebitda": first(tinc, EBITDA), "cfo": first(tcf, CFO), "capex": first(tcf, CAPEX),
-        "fcf": first(tcf, FCF), "divPaid": first(tcf, DIVPAID),
-        "debt": first(bal, DEBT), "cash": first(bal, CASH), "equity": first(bal, EQUITY), "assets": first(bal, ASSETS),
+        "v": FUND_VERSION,
+        "periodEnd": str(ref.columns[0])[:10] if ref is not None and not ref.empty else None,
+        "revenue": flow(REV, tinc, qinc, inc), "netIncome": flow(NI, tinc, qinc, inc), "opIncome": flow(OPI, tinc, qinc, inc),
+        "ebitda": flow(EBITDA, tinc, qinc, inc), "cfo": flow(CFO, tcf, qcf, cf), "capex": flow(CAPEX, tcf, qcf, cf),
+        "fcf": flow(FCF, tcf, qcf, cf), "divPaid": flow(DIVPAID, tcf, qcf, cf),
+        "debt": debt, "noDebtLines": first(qbs, DEBT) is None and first(bs, DEBT) is None and debt == 0.0,
+        "cash": bal(CASH), "equity": bal(EQUITY), "assets": bal(ASSETS),
         "years": [str(c)[:10] for c in (inc.columns if inc is not None and not inc.empty else [])],
         "revY": [None if pd.isna(v) else float(v) for v in (row(inc, REV) if rev_y is not None else [])],
         "niY": [None if pd.isna(v) else float(v) for v in (ni_y if ni_y is not None else [])],
@@ -162,12 +198,18 @@ def fetch(sym, cached):
     info = retry(lambda: t.info or {}, f"{sym} profile")
     cal = retry(lambda: calendar(t), f"{sym} calendar")
     fund = cached.get("fund")
-    fresh = fund and (TODAY - dt.date.fromisoformat(fund["fetched"])).days < CFG["rules"]["fundamentalsMaxAgeDays"]
+    fresh = fund and fund.get("v") == FUND_VERSION and (TODAY - dt.date.fromisoformat(fund["fetched"])).days < CFG["rules"]["fundamentalsMaxAgeDays"]
     is_etf = sym in CFG["etfs"]
     if not is_etf and not fresh:
         fund = retry(lambda: fundamentals(t), f"{sym} financials")
     close = hist["Close"].dropna()
-    divs = hist["Dividends"][hist["Dividends"] > 0] if "Dividends" in hist else pd.Series(dtype=float)
+    # Full dividend history, so long records of raises (50+ years for Dividend Kings) are counted.
+    divs = retry(lambda: t.dividends, f"{sym} dividends")
+    if divs is None or len(divs) == 0:
+        divs = hist["Dividends"][hist["Dividends"] > 0] if "Dividends" in hist else pd.Series(dtype=float)
+    else:
+        divs = divs[divs > 0]
+        divs.index = divs.index.tz_localize(None) if divs.index.tz is not None else divs.index
     weekly = close.resample("W-FRI").last().dropna().iloc[-262:]
     return clean({
         "sym": sym, "updated": TODAY.isoformat(), "fund": fund, "calendar": cal,
@@ -252,7 +294,7 @@ def metrics(raw):
         "name": info.get("longName") or info.get("shortName") or raw["sym"],
         "sector": info.get("sector"), "industry": info.get("industry"),
         "price": price, "asOf": raw["priceDate"], "dataThrough": f.get("periodEnd"),
-        "annualReports": len(nis), "netIncome": ni, "fcf": fcf, "cfo": cfo, "revenue": rev, "cap": cap,
+        "annualReports": len(nis), "noDebtLines": f.get("noDebtLines"), "netIncome": ni, "fcf": fcf, "cfo": cfo, "revenue": rev, "cap": cap,
         "revCagr": cagr(revs, 3) if len(revs) >= 4 else cagr(revs, len(revs) - 1) if len(revs) >= 3 else None,
         "niCagr": cagr(nisr, 3) if len(nisr) >= 4 else None,
         "opMargin": f["opIncome"] / rev if f.get("opIncome") is not None and rev else None,

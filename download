@@ -1,6 +1,0 @@
-cache/
-site/data/
-__pycache__/
-*.pyc
-accounts-backup*.json
-.env

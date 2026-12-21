@@ -24,6 +24,8 @@ function chart(id, cfg) {
 }
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const company = sym => S.companies.find(c => c.sym === sym);
+const nearBuy = c => (c.bandPos != null && c.bandPos <= (S.rules.nearLowerBand ?? .15)) || (c.supportDist != null && c.supportDist <= (S.rules.nearSupportPct ?? .03));
+const bandChip = c => c.band ? `<span class="chip ${c.bandPos < .15 ? 's-VIABLE' : c.bandPos > .85 ? 's-CHECK' : ''}">${esc(c.band.replace(' of bands', ''))}</span>` : '–';
 
 // ---------- tabs ----------
 byId('tabs').addEventListener('click', e => {
@@ -39,7 +41,7 @@ function renderOverview() {
   const v = S.companies.filter(c => c.status === 'VIABLE').sort((a, b) => b.score - a.score);
   const soonE = S.companies.filter(c => { const d = daysTo(c.earnings); return d != null && d >= 0 && d <= 14; });
   const soonD = S.companies.filter(c => { const d = daysTo(c.exDiv); return d != null && d >= 0 && d <= 30; });
-  const pickList = (list) => list.slice(0, 6).map(c => `<div class="pick" data-sym="${esc(c.sym)}">${ring(c.score)}<div class="nm"><b>${esc(c.sym)} · ${money(c.price)}</b><span>${esc(c.name)}</span></div><div class="small muted" style="text-align:right">${c.divYield ? pct(c.divYield) + ' yield' : 'No dividend'}<br>${c.earnings && daysTo(c.earnings) >= 0 ? 'Earnings ' + day(c.earnings) : ''}</div></div>`).join('') || '<p class="muted">None pass today.</p>';
+  const pickList = (list) => list.slice(0, 6).map(c => `<div class="pick" data-sym="${esc(c.sym)}">${ring(c.score)}<div class="nm"><b>${esc(c.sym)} · ${money(c.price)} ${nearBuy(c) ? `<span class="chip s-VIABLE">${c.supportDist != null && c.supportDist <= (S.rules.nearSupportPct ?? .03) ? 'Near support' : 'Near lower band'}</span>` : ''}</b><span>${esc(c.name)}</span></div><div class="small muted" style="text-align:right">${c.divYield ? pct(c.divYield) + ' yield' : 'No dividend'}<br>${c.earnings && daysTo(c.earnings) >= 0 ? 'Earnings ' + day(c.earnings) : ''}</div></div>`).join('') || '<p class="muted">None pass today.</p>';
   byId('overview').innerHTML = `
   <div class="grid g4">
     <div class="card kpi"><div class="v">${v.filter(c => c.sleeve === 'growth').length}</div><div class="l">Growth companies passing</div></div>
@@ -76,7 +78,7 @@ function renderOverview() {
 // ---------- screener ----------
 const COLS = [
   ['sym', 'Company'], ['status', 'Result'], ['score', 'Score'], ['sleeve', 'Type'], ['price', 'Price'], ['revCagr', 'Revenue growth'],
-  ['pe', 'P/E'], ['medPE', 'Usual P/E'], ['divYield', 'Yield'], ['payout', 'Payout'], ['yearsOfIncreases', 'Yrs raised'], ['earnings', 'Next earnings'], ['why', 'Notes']];
+  ['pe', 'P/E'], ['medPE', 'Usual P/E'], ['divYield', 'Yield'], ['payout', 'Payout'], ['yearsOfIncreases', 'Yrs raised'], ['bandPos', 'Bands'], ['supportDist', 'Above support'], ['earnings', 'Next earnings'], ['why', 'Notes']];
 let sortKey = 'score', sortDir = -1;
 function renderScreener() {
   const secs = [...new Set(S.companies.map(c => c.sector).filter(Boolean))].sort();
@@ -85,20 +87,20 @@ function renderScreener() {
     <select id="fs"><option value="">All results</option><option>VIABLE</option><option>BELOW SCORE</option><option>WATCHLIST</option><option>FAIL</option><option>CHECK DATA</option></select>
     <select id="fl"><option value="">Growth and value</option><option value="growth">Growth</option><option value="value">Value</option></select>
     <select id="fc"><option value="">All sectors</option>${secs.map(s => `<option>${esc(s)}</option>`).join('')}</select>
-    <label class="row small"><input type="checkbox" id="fd"> Pays a dividend</label></div>
+    <label class="row small"><input type="checkbox" id="fd"> Pays a dividend</label><label class="row small"><input type="checkbox" id="fn"> Near support or lower band</label></div>
     <div class="wrap"><table class="tbl" id="st"><thead><tr>${COLS.map(([k, l]) => `<th data-k="${k}" class="${k === 'sym' || k === 'why' ? 'l' : ''}">${l}</th>`).join('')}</tr></thead><tbody></tbody></table></div>
-    <p class="note">Click a column to sort and a row for details. "Usual P/E" is the median of the last few year-end P/Es.</p>`;
-  ['q', 'fs', 'fl', 'fc', 'fd'].forEach(id => byId(id).oninput = fillScreener);
+    <p class="note">Click a column to sort and a row for details. "Usual P/E" is the median of the last few year-end P/Es. "Bands" and "Above support" are timing hints and are not part of the score.</p>`;
+  ['q', 'fs', 'fl', 'fc', 'fd', 'fn'].forEach(id => byId(id).oninput = fillScreener);
   byId('st').querySelector('thead').onclick = e => { const k = e.target.dataset.k; if (!k || k === 'why') return; sortDir = sortKey === k ? -sortDir : -1; sortKey = k; fillScreener(); };
   byId('st').querySelector('tbody').onclick = e => { const tr = e.target.closest('tr'); tr && openDetail(tr.dataset.sym); };
   fillScreener();
 }
 function fillScreener() {
-  const q = byId('q').value.toLowerCase(), fs = byId('fs').value, fl = byId('fl').value, fc = byId('fc').value, fd = byId('fd').checked;
-  const list = S.companies.filter(c => (!q || c.sym.toLowerCase().includes(q) || (c.name || '').toLowerCase().includes(q)) && (!fs || c.status === fs) && (!fl || c.sleeve === fl) && (!fc || c.sector === fc) && (!fd || c.divYield > 0))
+  const q = byId('q').value.toLowerCase(), fs = byId('fs').value, fl = byId('fl').value, fc = byId('fc').value, fd = byId('fd').checked, fn = byId('fn').checked;
+  const list = S.companies.filter(c => (!q || c.sym.toLowerCase().includes(q) || (c.name || '').toLowerCase().includes(q)) && (!fs || c.status === fs) && (!fl || c.sleeve === fl) && (!fc || c.sector === fc) && (!fd || c.divYield > 0) && (!fn || nearBuy(c)))
     .sort((a, b) => { const x = a[sortKey], y = b[sortKey]; return x == null ? 1 : y == null ? -1 : (x > y ? 1 : x < y ? -1 : 0) * sortDir; });
   byId('st').querySelector('tbody').innerHTML = list.map(c => `<tr data-sym="${esc(c.sym)}"><td><b>${esc(c.sym)}</b> <span class="muted small">${esc((c.name || '').slice(0, 28))}</span></td><td>${chip(c.status)}</td><td><b>${c.score}</b></td><td>${sleeveChip(c.sleeve)}</td>
-    <td>${money(c.price)}</td><td>${pct(c.revCagr)}</td><td>${num(c.pe)}</td><td>${num(c.medPE)}</td><td>${pct(c.divYield)}</td><td>${pct(c.payout, 0)}</td><td>${c.yearsOfIncreases || '–'}</td><td>${c.earnings ? day(c.earnings) : '–'}</td>
+    <td>${money(c.price)}</td><td>${pct(c.revCagr)}</td><td>${num(c.pe)}</td><td>${num(c.medPE)}</td><td>${pct(c.divYield)}</td><td>${pct(c.payout, 0)}</td><td>${c.yearsOfIncreases || '–'}</td><td>${bandChip(c)}</td><td>${pct(c.supportDist)}</td><td>${c.earnings ? day(c.earnings) : '–'}</td>
     <td class="why">${esc([...c.fails, ...c.dataIssues, ...c.notes].join('; '))}</td></tr>`).join('');
 }
 
@@ -141,6 +143,10 @@ async function openDetail(sym) {
       <div><span class="muted small">Dividend</span><b>${m.dps ? money(m.dps) + '/yr · ' + pct(m.divYield) : 'None'}</b><span class="small muted">${m.yearsOfIncreases ? m.yearsOfIncreases + ' yrs of raises (approx.)' : ''}</span></div>
       <div><span class="muted small">Analyst target (${m.analysts || 0})</span><b>${money(m.target)}</b><span class="small muted">${up != null ? (up >= 0 ? '+' : '') + pct(up) + ' · ' : ''}${esc(m.rating || '')}</span></div>
     </div>
+    ${d.tech ? `<div class="card" style="margin-bottom:14px"><h3 style="margin-top:0">Last 12 months: Bollinger Bands and support</h3>
+      <div class="row small" style="margin-bottom:6px">${bandChip(m)} <span class="muted">Nearest support ${money(d.tech.support[0]?.level)}${m.supportDist != null ? ' (' + pct(m.supportDist) + ' above)' : ''}${d.tech.resistance[0] ? ' · resistance ' + money(d.tech.resistance[0].level) : ''} · 50-day ${money(d.tech.sma50)} · 200-day ${money(d.tech.sma200)}</span></div>
+      <div class="chart" style="height:300px"><canvas id="cTech"></canvas></div>
+      <p class="note">Bands are the 20-day average plus and minus 2 standard deviations. Support lines are recent lows the price turned up from, more touches meaning a stronger level. These are timing hints, not part of the score; a stock can fall through support.</p></div>` : ''}
     <div class="grid g2">
       <div class="card"><h3 style="margin-top:0">Score breakdown</h3><div class="bars">${Object.entries(PARTS).map(([k, l]) => `<div class="b"><span>${l}</span><div class="track"><div class="fill" style="width:${d.parts[k] ?? 0}%;background:${d.parts[k] == null ? 'transparent' : d.parts[k] >= 70 ? 'var(--good)' : d.parts[k] >= 40 ? 'var(--warn)' : 'var(--bad)'}"></div></div><b>${d.parts[k] ?? '–'}</b></div>`).join('')}</div>
         <p class="note">${d.sleeve === 'growth' ? 'Growth' : 'Value'} weights. ${d.type !== 'standard' ? 'Scored with ' + d.type + ' rules.' : ''}</p></div>
@@ -159,6 +165,19 @@ async function openDetail(sym) {
   body.querySelectorAll('tbody tr[data-sym]').forEach(tr => tr.onclick = () => tr.dataset.sym !== sym && openDetail(tr.dataset.sym));
   chart('cPrice', { type: 'line', data: { labels: d.weekly.map(w => w[0]), datasets: [{ data: d.weekly.map(w => w[1]), borderColor: css('--accent'), borderWidth: 1.5, pointRadius: 0, fill: false }] },
     options: { maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { ticks: { maxTicksLimit: 6 } } } } });
+  if (d.tech) {
+    const T = d.tech.chart, flat = v => T.d.map(() => v), dash = { borderDash: [6, 4], borderWidth: 1, pointRadius: 0, fill: false };
+    chart('cTech', { type: 'line', data: { labels: T.d, datasets: [
+      { label: 'Price', data: T.c, borderColor: css('--ink'), borderWidth: 1.6, pointRadius: 0 },
+      { label: 'Upper band', data: T.up, borderColor: 'rgba(31,95,191,.35)', borderWidth: 1, pointRadius: 0, fill: false },
+      { label: 'Lower band', data: T.lo, borderColor: 'rgba(31,95,191,.35)', backgroundColor: 'rgba(31,95,191,.08)', borderWidth: 1, pointRadius: 0, fill: '-1' },
+      { label: '50-day', data: T.s50, borderColor: css('--warn'), borderWidth: 1, pointRadius: 0 },
+      { label: '200-day', data: T.s200, borderColor: css('--value'), borderWidth: 1, pointRadius: 0 },
+      ...d.tech.support.map((s, i) => ({ label: `Support ${money(s.level)} (${s.touches}x)`, data: flat(s.level), borderColor: css('--good'), ...dash })),
+      ...d.tech.resistance.slice(0, 1).map(s => ({ label: `Resistance ${money(s.level)}`, data: flat(s.level), borderColor: css('--bad'), ...dash }))] },
+      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } }, tooltip: { callbacks: { label: i => i.dataset.label.split(' (')[0].replace(/ \$.*/, '') + ': ' + money(i.raw) } } },
+        scales: { x: { ticks: { maxTicksLimit: 7 } }, y: { ticks: { callback: v => '$' + v } } } } });
+  }
   const yrs = d.revY.map(r => r[0].slice(0, 4)).reverse(), ni = Object.fromEntries(d.niY.map(r => [r[0].slice(0, 4), r[1]]));
   chart('cFin', { type: 'bar', data: { labels: yrs, datasets: [{ label: 'Revenue', data: d.revY.map(r => r[1] / 1e9).reverse(), backgroundColor: css('--line') }, { label: 'Net income', data: yrs.map(y => ni[y] != null ? ni[y] / 1e9 : null), backgroundColor: css('--accent') }] },
     options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } }, tooltip: { callbacks: { label: i => i.dataset.label + ': $' + i.raw?.toFixed(1) + 'B' } } }, scales: { y: { ticks: { callback: v => '$' + v + 'B' } } } } });
@@ -228,7 +247,7 @@ function renderAccounts() {
   ${r.stale ? '<div class="flag">Share counts were last updated over three months ago. Reinvested dividends have changed them.</div>' : ''}
   <div class="grid g2" style="margin-top:14px">
     <div class="card"><h3 style="margin-top:0">This run looks for ${r.need}</h3>
-      ${list.length ? list.map(c => `<div class="pick" data-sym="${esc(c.sym)}">${ring(c.score)}<div class="nm"><b>${esc(c.sym)} · ${money(c.price)}</b><span>${esc(c.name)}</span></div><div class="small" style="text-align:right">${c.weight ? pct(c.weight) + ' owned<br>' : ''}${c.overLimit ? '<b class="s-FAIL">At or over limit</b>' : r.capsOn ? 'Room ' + money(c.room, 0) : ''}</div></div>`).join('')
+      ${list.length ? list.map(c => `<div class="pick" data-sym="${esc(c.sym)}">${ring(c.score)}<div class="nm"><b>${esc(c.sym)} · ${money(c.price)} ${nearBuy(c) ? `<span class="chip s-VIABLE">${c.supportDist != null && c.supportDist <= (S.rules.nearSupportPct ?? .03) ? 'Near support' : 'Near lower band'}</span>` : ''}</b><span>${esc(c.name)}</span></div><div class="small" style="text-align:right">${c.weight ? pct(c.weight) + ' owned<br>' : ''}${c.overLimit ? '<b class="s-FAIL">At or over limit</b>' : r.capsOn ? 'Room ' + money(c.room, 0) : ''}</div></div>`).join('')
         : `<p>No ${r.need} company passes today. Fallback: <b>${esc(r.fb)}</b>${r.fb !== 'CASH' ? ', room for ' + money(Math.min(r.room, r.available || r.room), 0) : ''}.</p>`}
       <p class="note">${r.capsOn ? `Limits: ${pct(R.stockCap, 0)} per stock or sector fund, ${pct(R.etfCap, 0)} per broad fund.` : `Limits start at ${money(R.capsStartAt, 0)}.`} Fallback if nothing passes: ${esc(r.fb)}.</p></div>
     <div class="card"><h3 style="margin-top:0">What you own</h3><div class="chart" style="height:260px"><canvas id="cAlloc"></canvas></div></div>
@@ -299,6 +318,7 @@ function renderAbout() {
   <h3>Score</h3><p>Five parts: growth, quality, balance sheet, price and dividend. Growth companies (revenue up at least ${pct(R.growthSleeveMinRevenueCagr, 0)} a year) weight growth and quality most. Value companies weight price and dividend more. A score of ${R.buyScore}+ passes.</p>
   <h3>Check data</h3><p>When Yahoo's numbers look impossible or are missing, the company is marked "Check data" rather than failed. Confirm those on the company's own filings.</p>
   <h3>Limits</h3><p>${pct(R.stockCap, 0)} per stock or sector fund, ${pct(R.etfCap, 0)} per broad fund (warning at ${pct(R.etfWarn, 0)}). Funds on the same index share one limit. Over-limit companies still appear, labeled.</p>
+  <h3>Bands and support</h3><p>Bollinger Bands use the last 20 trading days: the average, plus and minus 2 standard deviations. Support levels are recent lows the price turned up from, grouped when within 2%. "Near support" means within ${pct(R.nearSupportPct ?? .03, 0)} above it, or in the bottom ${pct(R.nearLowerBand ?? .15, 0)} of the bands. These help with timing among companies that already pass. They do not change scores.</p>
   <h3>What this is not</h3><p>The rules and weights are judgment calls and have not been tested against past results. A high score is not a prediction. Check any company before buying.</p></div>`;
 }
 

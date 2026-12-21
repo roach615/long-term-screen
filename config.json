@@ -12,7 +12,9 @@
   "minAnnualReports": 4,
   "harvestMinLoss": 50,
   "harvestMinPercent": 0.05,
-  "fundamentalsMaxAgeDays": 7
+  "fundamentalsMaxAgeDays": 7,
+  "nearSupportPct": 0.03,
+  "nearLowerBand": 0.15
  },
  "sectorRules": {
   "standard": {

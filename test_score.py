@@ -1,8 +1,8 @@
 import json, sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent.parent / "screener"))
+sys.path.insert(0, str(Path(__file__).parent))
 from score import evaluate, sanity, peers
-cfg = json.loads((Path(__file__).parent.parent / "config.json").read_text())
+cfg = json.loads((Path(__file__).parent / "config.json").read_text())
 good = dict(sector="Technology", industry="Software", netIncome=100, fcf=90, cfo=120, revenue=600, cap=3e9, revCagr=.15, niCagr=.2,
             opMargin=.3, roic=.25, roe=.3, equityToAssets=.4, netDebtToEbitda=.5, debtToEquity=.3, pe=30, peVsOwn=.9, fcfYield=.04,
             paysDividend=True, payout=.3, fcfPayout=.3, divCagr5=.08, yearsOfIncreases=10, divYield=.01, annualReports=4)

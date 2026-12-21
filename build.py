@@ -1,7 +1,7 @@
 """Daily build: reads Yahoo Finance through yfinance, scores every company, and writes
 the website's data files. Holdings are never read or written here.
 
-Run: python screener/build.py
+Run: python build.py
 """
 import datetime as dt
 import json
@@ -15,10 +15,10 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).parent))
 import score  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent
 CFG = json.loads((ROOT / "config.json").read_text())
 CACHE = ROOT / "cache"
-OUT = ROOT / "site" / "data"
+OUT = ROOT / "data"
 TODAY = dt.date.today()
 
 

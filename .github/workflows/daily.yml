@@ -3,8 +3,13 @@ name: Daily screen
 # Weekday mornings: read Yahoo Finance, score the companies, publish the website, send the email.
 # Holdings are never part of this. They live only in your browser.
 on:
+  # GitHub often starts scheduled runs late, sometimes by hours. So it tries three times each
+  # weekday morning; the first one that starts does the work and the others stop right away.
+  # Times are UTC: 1:17, 3:17 and 5:17 AM Central in winter (an hour later in summer).
   schedule:
-    - cron: "10 11 * * 1-5"   # 5:10 AM Central in winter, 6:10 AM in summer. GitHub may start it late.
+    - cron: "17 7 * * 1-5"
+    - cron: "17 9 * * 1-5"
+    - cron: "17 11 * * 1-5"
   workflow_dispatch:           # "Run workflow" button for a manual run
 
 permissions:
@@ -20,6 +25,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    outputs:
+      skip: ${{ steps.guard.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,18 +38,33 @@ jobs:
           path: cache
           key: yahoo-${{ github.run_id }}
           restore-keys: yahoo-
+      - name: Skip if today's screen already ran
+        id: guard
+        run: |
+          TODAY=$(TZ=America/Chicago date +%F)
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$(cat cache/last_run_date 2>/dev/null)" = "$TODAY" ]; then
+            echo "Today's screen already ran. Nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install
+        if: steps.guard.outputs.skip != 'true'
         run: pip install -r requirements.txt
       - name: Check the scoring rules
+        if: steps.guard.outputs.skip != 'true'
         run: python test_score.py
       - name: Build
+        if: steps.guard.outputs.skip != 'true'
         run: python build.py
       - name: Email the daily summary
+        if: steps.guard.outputs.skip != 'true'
         env:
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
         run: python email_report.py
+      - name: Remember that today's screen ran
+        if: steps.guard.outputs.skip != 'true'
+        run: TZ=America/Chicago date +%F > cache/last_run_date
       - name: Save Yahoo data for next time
         if: always()
         uses: actions/cache/save@v4
@@ -50,17 +72,21 @@ jobs:
           path: cache
           key: yahoo-${{ github.run_id }}
       - name: Gather the website files
+        if: steps.guard.outputs.skip != 'true'
         run: |
           mkdir _site
           cp index.html app.js style.css _site/
           cp -r data _site/
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - if: steps.guard.outputs.skip != 'true'
+        uses: actions/configure-pages@v5
+      - if: steps.guard.outputs.skip != 'true'
+        uses: actions/upload-pages-artifact@v3
         with:
           path: _site
 
   deploy:
     needs: build
+    if: needs.build.outputs.skip != 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

@@ -21,4 +21,32 @@ assert evaluate("V", {**good, "sector": "Financial Services", "industry": "Credi
 assert evaluate("X", {**good, "annualReports": 2}, cfg)["status"] == "WATCHLIST"
 rows = {"A": {"sector": "T", "industry": "S", "cap": 100}, "B": {"sector": "T", "industry": "S", "cap": 90}, "C": {"sector": "T", "industry": "H", "cap": 100}, "D": {"sector": "E", "industry": "O", "cap": 100}}
 assert peers("A", rows) == ["B", "C"]
+# Dividend score: separate from the main score, with its own rules.
+from score import dividend_score
+div = {**good, "regularYield": .03, "divCagr5Regular": .08, "raiseYears": 40}
+def ds(over, **kw):
+    m = {**div, **over}
+    return dividend_score(m, evaluate("X", m, cfg), cfg, **kw)
+assert ds({})["status"] == "STRONG", ds({})
+assert ds({"paysDividend": False}) is None
+assert ds({"fcfPayout": .9})["status"] == "FAIL"
+assert ds({"fcf": -5, "fcfPayout": None})["status"] == "FAIL"
+assert ds({"netIncome": None})["score"] is None
+u = {"sector": "Utilities", "industry": "Utilities - Regulated Electric", "cfoYield": .09}
+assert any("Treasury" in f for f in ds(u, treasury10y=.046)["fails"])
+assert not any("Treasury" in f for f in ds({**u, "regularYield": .05}, treasury10y=.046)["fails"])
+a = evaluate("X", div, cfg); dividend_score(div, a, cfg); assert a == evaluate("X", div, cfg)
+
+# Years of raises: a special dividend or a mid-year raise must not end the count; a cut or a flat year must.
+from build import regular_dividends, TODAY
+Y = TODAY.year
+def pay(f, extra=()):
+    return sorted([[f"{y}-{m:02d}-10", f(y, m)] for y in range(Y - 12, Y) for m in (2, 5, 8, 11)] + list(extra))
+up = lambda y, m: round(1 + .1 * (y - Y + 12) + (.05 if m > 6 else 0), 4)
+assert regular_dividends(pay(up))["raiseYears"] == 11
+assert regular_dividends(pay(up, [[f"{Y - 4}-07-01", 6.0]]))["raiseYears"] == 11
+assert regular_dividends(pay(up, [[f"{Y - 1}-12-20", 6.0]]))["raiseYears"] == 11
+assert regular_dividends(pay(lambda y, m: up(y, m) * (.5 if y >= Y - 3 else 1)))["raiseYears"] == 2
+assert regular_dividends(pay(lambda y, m: 1.0))["raiseYears"] == 0
+assert regular_dividends([])["raiseYears"] == 0
 print("Scoring checks passed.")

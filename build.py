@@ -236,7 +236,7 @@ def close_on(daily, date):
 
 def dividend_stats(divs, price):
     if not divs:
-        return {"dps": 0, "yearsOfIncreases": 0, "divCagr5": None, "byYear": {}}
+        return {"dps": 0, "divCagr5": None, "byYear": {}}
     last = dt.date.fromisoformat(divs[-1][0])
     cut = (TODAY - dt.timedelta(days=365)).isoformat()
     dps = sum(v for d, v in divs if d > cut)
@@ -245,21 +245,51 @@ def dividend_stats(divs, price):
         y = int(d[:4])
         by[y] = by.get(y, 0) + v
         top[y] = max(top.get(y, 0), v)
-    # Raises are counted on the largest regular payment each year, so a payment that slips
-    # into the next calendar year doesn't look like a cut. A one-time special dividend can still skew it.
     full = sorted(y for y in top if y < TODAY.year)
-    streak = 0
-    for i in range(len(full) - 1, 0, -1):
-        if full[i] - 1 == full[i - 1] and top[full[i]] > top[full[i - 1]] * 1.001:
-            streak += 1
-        else:
-            break
     c5 = None
     if len(full) >= 6 and top[full[-6]] > 0:
         c5 = (top[full[-1]] / top[full[-6]]) ** (1 / 5) - 1
     if (TODAY - last).days > 400:
         dps = 0
-    return {"dps": dps, "yearsOfIncreases": streak, "divCagr5": c5, "byYear": {str(k): round(v, 4) for k, v in by.items()}}
+    return {"dps": dps, "divCagr5": c5, "byYear": {str(k): round(v, 4) for k, v in by.items()}}
+
+
+def regular_dividends(divs):
+    """Raises, growth and yearly amount from regular payments only. A special dividend is a payment
+    well above that year's usual one that the next year doesn't keep up."""
+    by = {}
+    for d, v in divs:
+        by.setdefault(int(d[:4]), []).append(v)
+    mid = {y: sorted(v)[(len(v) - 1) // 2] for y, v in by.items()}
+    def special(y, v):
+        return v > 1.5 * mid[y] and v > 1.2 * mid.get(y + 1, mid[y])
+    # The average regular payment rises if there was a raise during that year or late in the one before.
+    rate = {y: sum(r) / len(r) for y, v in by.items() if (r := [x for x in v if not special(y, x)])}
+    full = sorted(y for y in rate if y < TODAY.year)
+    years = 0
+    for a, b in zip(reversed(full[:-1]), reversed(full)):
+        if b - a != 1 or rate[b] <= rate[a] * 1.001:
+            break
+        years += 1
+    cut = (TODAY - dt.timedelta(days=365)).isoformat()
+    return {"raiseYears": years,
+            "divCagr5Regular": (rate[full[-1]] / rate[full[-6]]) ** (1 / 5) - 1 if len(full) >= 6 and rate[full[-6]] > 0 else None,
+            "regularDps": sum(v for d, v in divs if d > cut and not special(int(d[:4]), v))}
+
+
+def treasury_yield():
+    """10-year Treasury yield from Yahoo, or the last saved one. REITs and utilities are compared with it."""
+    f = CACHE / "treasury10y.json"
+    try:
+        import yfinance as yf
+        h = retry(lambda: yf.Ticker("^TNX").history(period="1mo", interval="1d"), "10-year Treasury")
+        v = float(h["Close"].dropna().iloc[-1]) / 100
+        if 0.001 < v < 0.2:
+            f.write_text(json.dumps(v))
+            return v
+    except Exception as e:  # noqa: BLE001
+        log(f"10-year Treasury yield: {e}")
+    return json.loads(f.read_text()) if f.exists() else None
 
 
 def technicals(raw):
@@ -331,6 +361,7 @@ def metrics(raw):
     if ebitda is None and f.get("opIncome") is not None:
         ebitda = f["opIncome"]
     ds = dividend_stats(raw.get("dividends") or [], price)
+    reg = regular_dividends(raw.get("dividends") or [])
     div_paid = -f["divPaid"] if f.get("divPaid") else (ds["dps"] * cap / price if cap and ds["dps"] else 0)
     pays = ds["dps"] > 0
 
@@ -371,7 +402,8 @@ def metrics(raw):
         "payout": div_paid / ni if pays and ni and ni > 0 else None,
         "fcfPayout": div_paid / fcf if pays and fcf and fcf > 0 else None,
         "cfoPayout": div_paid / cfo if pays and cfo and cfo > 0 else None,
-        "divCagr5": ds["divCagr5"], "yearsOfIncreases": ds["yearsOfIncreases"],
+        "divCagr5": ds["divCagr5"], "yearsOfIncreases": reg["raiseYears"] if pays else 0,  # used by the main score
+        "raiseYears": reg["raiseYears"] if pays else 0, "divCagr5Regular": reg["divCagr5Regular"], "regularYield": reg["regularDps"] / price if pays and price else None,
         "earnings": raw["calendar"].get("earnings"), "exDiv": raw["calendar"].get("exDiv"), "payDate": raw["calendar"].get("payDate"),
         "target": info.get("targetMeanPrice"), "rating": info.get("recommendationKey"), "analysts": info.get("numberOfAnalystOpinions"),
         "beta": info.get("beta"), "forwardPE": info.get("forwardPE"),
@@ -397,6 +429,7 @@ def main():
                 raws[sym] = cached
                 stale.append(sym)
 
+    tnx = treasury_yield()
     rows, cards, divinfo, techs = {}, {}, {}, {}
     for sym in CFG["universe"]:
         if sym not in raws or sym in CFG["doNotRate"]:
@@ -408,6 +441,7 @@ def main():
                       "support1": tech["support"][0]["level"] if tech["support"] else None, "sma50": tech["sma50"], "sma200": tech["sma200"]})
         rows[sym], divinfo[sym], techs[sym] = m, ds, tech
         cards[sym] = score.evaluate(sym, m, CFG)
+        cards[sym]["div"] = score.dividend_score(m, cards[sym], CFG, tnx)
     keys = ["revCagr", "opMargin", "roic", "pe", "divYield", "payout", "netDebtToEbitda", "fcfYield"]
     med = score.sector_medians(rows, keys)
 
@@ -430,10 +464,10 @@ def main():
         "built": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"),
         "asOf": max((m["asOf"] for m in rows.values()), default=None),
         "broken": rated < len(CFG["universe"]) * 0.8,
-        "rules": CFG["rules"], "fallback": CFG["fallback"], "doNotRate": CFG["doNotRate"],
+        "rules": CFG["rules"], "dividendRules": CFG["dividendScore"], "treasury10y": tnx, "fallback": CFG["fallback"], "doNotRate": CFG["doNotRate"],
         "companies": [{**{k: v for k, v in cards[s].items() if k != "parts"}, "parts": cards[s]["parts"],
                        **{k: rows[s].get(k) for k in ["name", "sector", "industry", "price", "cap", "revCagr", "pe", "medPE", "divYield",
-                                                       "payout", "yearsOfIncreases", "earnings", "exDiv", "payDate", "netDebtToEbitda",
+                                                       "payout", "yearsOfIncreases", "raiseYears", "regularYield", "earnings", "exDiv", "payDate", "netDebtToEbitda",
                                                        "target", "rating", "hi52", "lo52", "opMargin",
                                                        "bandPos", "band", "supportDist", "support1", "sma50", "sma200"]}}
                       for s in rows],

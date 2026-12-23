@@ -133,6 +133,40 @@ def evaluate(sym, m, cfg):
             "fails": fails, "dataIssues": issues + [f"missing {x}" for x in missing], "notes": notes}
 
 
+def dividend_score(m, card, cfg, treasury10y=None):
+    """King Inspector-style score for dividend payers: growth 30, dividend 25, safety 25, value 20.
+    Shown next to the main score and never changes it. None for companies that pay no dividend."""
+    if not m.get("paysDividend"):
+        return None
+    D, typ = cfg["dividendScore"], card["type"]
+    # Coverage by free cash flow, except where that measure doesn't fit: cash flow for REITs, profit for financials and utilities.
+    cover, basis = (m.get("cfoPayout"), "operating cash flow") if typ == "reit" else (m.get("payout"), "profit") if typ in ("financial", "utility") else (m.get("fcfPayout"), "free cash flow")
+    y = m.get("regularYield")
+    parts = {
+        "growth": avg([scale(m.get("revCagr"), 0, 0.10), scale(m.get("niCagr"), 0, 0.12)]),
+        "dividend": avg([scale(y, 0, 0.04), scale(y, 0, 0.04), scale(m.get("divCagr5Regular"), 0, 0.10), scale(m.get("raiseYears"), 0, 50)]),
+        "safety": avg([scale(cover, 1, 0.4), card["parts"].get("balance"), card["parts"].get("quality")]),
+        "value": card["parts"].get("price"),
+    }
+    got = {k: v for k, v in parts.items() if v is not None}
+    out = {"score": None, "status": "CHECK DATA", "fails": [], "parts": {k: None if v is None else round(v) for k, v in parts.items()}}
+    if card["status"] == "CHECK DATA" or len(got) < 4:
+        return out
+    W = D["weights"]
+    out["score"] = round(sum(got[k] * W[k] for k in got) / sum(W.values()))
+    if (m.get("netIncome") or 0) <= 0:
+        out["fails"].append("lost money over the last 12 months")
+    if typ == "standard" and (m.get("fcf") or 0) <= 0:
+        out["fails"].append("no free cash flow to pay the dividend")
+    if cover is not None and cover > D["maxPayout"]:
+        out["fails"].append(f"dividend is {cover:.0%} of {basis}")
+    if typ in ("reit", "utility") and treasury10y and y is not None and y < treasury10y:
+        out["fails"].append(f"{y:.1%} yield is below the 10-year Treasury ({treasury10y:.1%})")
+    out["fails"] += [f"{k} score of {out['parts'][k]} is under {D['minPart']}" for k in parts if out["parts"][k] < D["minPart"]]
+    out["status"] = "FAIL" if out["fails"] else "STRONG" if out["score"] >= D["strongScore"] else "BELOW SCORE"
+    return out
+
+
 def peers(sym, rows, n=5):
     """Same industry first, then same sector, closest in size."""
     me = rows[sym]

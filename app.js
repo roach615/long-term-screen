@@ -41,7 +41,7 @@ function renderOverview() {
   const v = S.companies.filter(c => c.status === 'VIABLE').sort((a, b) => b.score - a.score);
   const soonE = S.companies.filter(c => { const d = daysTo(c.earnings); return d != null && d >= 0 && d <= 14; });
   const soonD = S.companies.filter(c => { const d = daysTo(c.exDiv); return d != null && d >= 0 && d <= 30; });
-  const pickList = (list) => list.slice(0, 6).map(c => `<div class="pick" data-sym="${esc(c.sym)}">${ring(c.score)}<div class="nm"><b>${esc(c.sym)} · ${money(c.price)} ${nearBuy(c) ? `<span class="chip s-VIABLE">${c.supportDist != null && c.supportDist <= (S.rules.nearSupportPct ?? .03) ? 'Near support' : 'Near lower band'}</span>` : ''}</b><span>${esc(c.name)}</span></div><div class="small muted" style="text-align:right">${c.divYield ? pct(c.divYield) + ' yield' : 'No dividend'}<br>${c.earnings && daysTo(c.earnings) >= 0 ? 'Earnings ' + day(c.earnings) : ''}</div></div>`).join('') || '<p class="muted">None pass today.</p>';
+  const pickList = (list) => list.slice(0, 6).map(c => `<div class="pick" data-sym="${esc(c.sym)}">${ring(c.score)}<div class="nm"><b>${esc(c.sym)} · ${money(c.price)} ${nearBuy(c) ? `<span class="chip s-VIABLE">${c.supportDist != null && c.supportDist <= (S.rules.nearSupportPct ?? .03) ? 'Near support' : 'Near lower band'}</span>` : ''}${c.maxR === 'Buy' ? ' <span class="chip s-VIABLE">Both screens</span>' : ''}</b><span>${esc(c.name)}</span></div><div class="small muted" style="text-align:right">${c.divYield ? pct(c.divYield) + ' yield' : 'No dividend'}<br>${c.earnings && daysTo(c.earnings) >= 0 ? 'Earnings ' + day(c.earnings) : ''}</div></div>`).join('') || '<p class="muted">None pass today.</p>';
   byId('overview').innerHTML = `
   <div class="grid g4">
     <div class="card kpi"><div class="v">${v.filter(c => c.sleeve === 'growth').length}</div><div class="l">Growth companies passing</div></div>
@@ -53,6 +53,8 @@ function renderOverview() {
     <div class="card"><h3 style="margin-top:0">Top growth candidates</h3>${pickList(v.filter(c => c.sleeve === 'growth'))}</div>
     <div class="card"><h3 style="margin-top:0">Top value candidates</h3>${pickList(v.filter(c => c.sleeve === 'value'))}</div>
   </div>
+  <div class="card" id="maxCard" style="margin-top:14px"></div>
+  <div class="card" id="divCard" style="margin-top:14px"></div>
   <div class="grid g2" style="margin-top:14px">
     <div class="card"><h3 style="margin-top:0">Highest scores</h3><div class="chart" style="height:300px"><canvas id="cTop"></canvas></div></div>
     <div class="card"><h3 style="margin-top:0">Results by sector</h3><div class="chart" style="height:300px"><canvas id="cSector"></canvas></div></div>
@@ -61,6 +63,8 @@ function renderOverview() {
   <div class="wrap"><table class="tbl"><thead><tr><th>Fund</th><th class="l">Tracks</th><th>Price</th><th>Yield</th><th>Yearly fee</th><th>Used when</th></tr></thead><tbody>
   ${Object.entries(S.etfs).map(([s, e]) => `<tr><td><b>${esc(s)}</b> <span class="muted small">${esc(e.name || '')}</span></td><td class="l">${esc(e.index)}</td><td>${money(e.price)}</td><td>${pct(e.divYield)}</td><td>${e.expense != null ? num(e.expense, 2) + '%' : '–'}</td><td>${S.fallback.growth.includes(s) ? 'Growth is short' : S.fallback.value.includes(s) ? 'Value is short' : '–'}</td></tr>`).join('')}
   </tbody></table></div>`;
+  renderMax();
+  renderDiv();
   byId('overview').querySelectorAll('.pick').forEach(p => p.onclick = () => openDetail(p.dataset.sym));
   const top = [...S.companies].sort((a, b) => b.score - a.score).slice(0, 15);
   chart('cTop', { type: 'bar', data: { labels: top.map(c => c.sym), datasets: [{ data: top.map(c => c.score), backgroundColor: top.map(c => c.status !== 'VIABLE' ? css('--line') : c.sleeve === 'growth' ? css('--growth') : css('--value')), borderRadius: 4 }] },
@@ -75,10 +79,144 @@ function renderOverview() {
     options: { indexAxis: 'y', maintainAspectRatio: false, scales: { x: { stacked: true }, y: { stacked: true } }, plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } } } } });
 }
 
+// ---------- dividend score (King Inspector-style, separate from the main score) ----------
+const DPARTS = { growth: 'Growth', dividend: 'Dividend', safety: 'Safety', value: 'Value' };
+const divChip = d => `<span class="chip ${d.status === 'STRONG' ? 's-VIABLE' : statusClass(d.status)}">${esc({ STRONG: 'Strong', 'BELOW SCORE': 'Below ' + S.dividendRules.strongScore, FAIL: 'Fails a rule', 'CHECK DATA': 'Check data' }[d.status])}</span>`;
+function renderDiv() {
+  const R = S.dividendRules, el = byId('divCard'); if (!R) { el.remove(); return; }
+  const list = S.companies.filter(c => c.div?.status === 'STRONG').sort((a, b) => b.div.score - a.div.score);
+  el.innerHTML = `<h3 style="margin-top:0">Strongest dividend scores: ${list.length}</h3>
+    <p class="note">For dividend investing, using King Inspector-style rules. This is separate from the main score and doesn't change what passes.</p>
+    ${list.length ? `<div class="wrap"><table class="tbl"><thead><tr><th>Company</th><th>Dividend score</th>${Object.values(DPARTS).map(p => `<th>${p}</th>`).join('')}<th>Yield</th><th>Yrs raised</th><th>Main screen</th>${MAX ? '<th>MaxDividends</th>' : ''}</tr></thead><tbody>${list.slice(0, 12).map(c => `<tr data-sym="${esc(c.sym)}"><td><b>${esc(c.sym)}</b> <span class="muted small">${esc((c.name || '').slice(0, 26))}</span></td><td><b>${c.div.score}</b></td>${Object.keys(DPARTS).map(p => `<td>${c.div.parts[p]}</td>`).join('')}<td>${pct(c.regularYield)}</td><td>${c.raiseYears || '–'}</td><td>${chip(c.status)}</td>${MAX ? `<td>${maxChip(c)}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : '<p class="muted">None today.</p>'}`;
+  el.querySelectorAll('tbody tr').forEach(tr => tr.onclick = () => openDetail(tr.dataset.sym));
+}
+
+// ---------- MaxDividends list (private, browser only) ----------
+// The monthly spreadsheet comes from a paid subscription, so it is read here in the browser and never uploaded.
+const MAXKEY = 'lts.maxdividends.v1';
+const loadMax = () => { try { return JSON.parse(localStorage.getItem(MAXKEY)); } catch { return null; } };
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const monthName = m => m ? MONTHS[+m.slice(5) - 1] + ' ' + m.slice(0, 4) : '';
+const ALIAS = { 'BF.A': 'BF.B' };     // two share classes of one company; this screen follows BF.B
+let MAX = null;
+
+async function readXlsx(buf) {
+  const v = new DataView(buf), u8 = new Uint8Array(buf), txt = new TextDecoder();
+  let e = buf.byteLength - 22;
+  while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('This is not an Excel (.xlsx) file.');
+  const files = {};
+  for (let i = 0, p = v.getUint32(e + 16, true), n = v.getUint16(e + 10, true); i < n; i++) {
+    const nl = v.getUint16(p + 28, true);
+    files[txt.decode(u8.subarray(p + 46, p + 46 + nl))] = { how: v.getUint16(p + 10, true), size: v.getUint32(p + 20, true), at: v.getUint32(p + 42, true) };
+    p += 46 + nl + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+  }
+  const xml = async name => {
+    const f = files[name]; if (!f) return null;
+    const start = f.at + 30 + v.getUint16(f.at + 26, true) + v.getUint16(f.at + 28, true);
+    const blob = new Blob([u8.subarray(start, start + f.size)]);
+    const s = f.how === 0 ? await blob.text() : await new Response(blob.stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+    return new DOMParser().parseFromString(s, 'application/xml');
+  };
+  const all = (node, tag) => [...node.getElementsByTagNameNS('*', tag)];
+  const words = n => all(n, 't').filter(t => t.parentNode.localName !== 'rPh').map(t => t.textContent).join('');
+  const ss = await xml('xl/sharedStrings.xml'), shared = ss ? all(ss, 'si').map(words) : [];
+  const rels = Object.fromEntries(all(await xml('xl/_rels/workbook.xml.rels'), 'Relationship').map(r => [r.getAttribute('Id'), r.getAttribute('Target')]));
+  const out = {};
+  for (const s of all(await xml('xl/workbook.xml'), 'sheet')) {
+    const t = rels[s.getAttribute('r:id')], doc = await xml(t.startsWith('/') ? t.slice(1) : 'xl/' + t);
+    if (!doc) continue;
+    out[s.getAttribute('name')] = all(doc, 'row').map(r => {
+      const cells = [];
+      for (const c of all(r, 'c')) {
+        const col = [...(c.getAttribute('r') || '').replace(/\d/g, '')].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+        const val = all(c, 'v')[0]?.textContent, type = c.getAttribute('t');
+        cells[col < 0 ? cells.length : col] = type === 's' ? shared[+val] : type === 'inlineStr' ? words(c) : val;
+      }
+      return cells;
+    });
+  }
+  return out;
+}
+
+function parseMax(sheets, filename) {
+  const list = {}; let skipped = 0;
+  for (const [sheet, r] of [['Sell', 'Sell'], ['Hold', 'Hold'], ['Buy', 'Buy']]) {
+    const name = Object.keys(sheets).find(n => n.trim().toLowerCase().startsWith(sheet.toLowerCase()));
+    if (!name) throw new Error(`The file has no "${sheet}" sheet. Has MaxDividends changed its layout?`);
+    const rows = sheets[name], head = (rows[0] || []).map(h => String(h ?? '').trim());
+    for (const need of ['Ticker', 'Exchange']) if (!head.includes(need)) throw new Error(`The "${sheet}" sheet has no "${need}" column. Has MaxDividends changed its layout?`);
+    for (const row of rows.slice(1)) {
+      const g = k => { const i = head.indexOf(k); return i < 0 || row[i] == null ? '' : String(row[i]).trim(); };
+      if (!g('Ticker')) continue;
+      // Foreign tickers can match a different US company (BBY is both Balfour Beatty and Best Buy).
+      if (!/^(NYSE|NASDAQ)/i.test(g('Exchange'))) { skipped++; continue; }
+      const t = g('Ticker').toUpperCase().replace(/-/g, '.');
+      const e = { r, n: g('Company Name'), q: +g('Business Quality Score') || null, s: +g('Dividend Safety Score') || null, v: g('Market Valuation'), f: g('Best For').replace(/^-$/, ''), w: g('Reason') };
+      if (/^yes$/i.test(g("Max's Focus This Month"))) e.focus = 1;
+      for (const k in e) if (e[k] === '' || e[k] == null) delete e[k];
+      list[ALIAS[t] || t] = e;
+    }
+  }
+  if (!Object.keys(list).length) throw new Error('No US-listed companies were found in that file.');
+  const m = filename.match(new RegExp('(' + MONTHS.join('|') + ')[^0-9]*(20\\d\\d)', 'i'));
+  const month = m ? m[2] + '-' + String(MONTHS.findIndex(x => x.toLowerCase() === m[1].toLowerCase()) + 1).padStart(2, '0') : today.slice(0, 7);
+  return { v: 1, month, skipped, list };
+}
+
+function applyMax() {
+  MAX = loadMax();
+  for (const c of S.companies) { c.md = MAX?.list[c.sym] || null; c.maxR = c.md?.r ?? null; c.divScore = c.div?.score ?? null; }
+}
+const maxChip = c => c.md ? `<span class="chip ${c.md.r === 'Buy' ? 's-VIABLE' : c.md.r === 'Sell' ? 's-FAIL' : 's-CHECK'}">${esc(c.md.r)}</span>` : '–';
+const maxWhy = c => [c.md.v, c.md.f && 'best for ' + c.md.f.toLowerCase(), c.md.focus && "Max's focus", c.md.w && c.md.w !== c.md.v && 'reason: ' + c.md.w].filter(Boolean).join(' · ');
+
+function renderMax() {
+  const el = byId('maxCard'); if (!el) return;
+  const pick = `<label class="btn">${MAX ? 'Load a new month' : 'Load the monthly list'}<input type="file" id="maxFile" accept=".xlsx" hidden></label>`;
+  if (!MAX) {
+    el.innerHTML = `<h3 style="margin-top:0">MaxDividends</h3><p class="note">Load the monthly Buy-Hold-Sell spreadsheet to see where it agrees with this screen. It stays in this browser and is never uploaded.</p><div class="row">${pick}</div>`;
+  } else {
+    const by = f => S.companies.filter(c => c.md && f(c)).sort((a, b) => b.score - a.score);
+    const both = by(c => c.maxR === 'Buy' && c.status === 'VIABLE');
+    const no = by(c => c.maxR === 'Buy' && c.status !== 'VIABLE');
+    const clash = by(c => c.maxR !== 'Buy' && c.status === 'VIABLE');
+    const unseen = Object.entries(MAX.list).filter(([s, e]) => e.r === 'Buy' && !company(s)).map(([s]) => s);
+    const table = (rows, last, cell) => `<div class="wrap"><table class="tbl"><thead><tr><th>Company</th><th>Score</th><th>Price</th><th>Yield</th><th>MaxDividends</th><th class="l">${last}</th></tr></thead><tbody>${rows.map(c => `<tr data-sym="${esc(c.sym)}"><td><b>${esc(c.sym)}</b> <span class="muted small">${esc((c.name || '').slice(0, 26))}</span></td><td><b>${c.score}</b></td><td>${money(c.price)}</td><td>${pct(c.divYield)}</td><td>${maxChip(c)}</td><td class="why">${cell(c)}</td></tr>`).join('')}</tbody></table></div>`;
+    el.innerHTML = `<h3 style="margin-top:0">Both screens agree: ${both.length} ${both.length === 1 ? 'company' : 'companies'}</h3>
+      <p class="note">MaxDividends rates these a buy in its ${esc(monthName(MAX.month))} list, and they pass this screen today.</p>
+      ${MAX.month < today.slice(0, 7) ? `<div class="flag">This is the ${esc(monthName(MAX.month))} list. Load the new month when you have it.</div>` : ''}
+      ${both.length ? table(both, 'MaxDividends view', c => esc(maxWhy(c)) + (nearBuy(c) ? ' · <b>near support or lower band</b>' : '')) : '<p class="muted">None today.</p>'}
+      ${clash.length ? `<details style="margin-top:10px"><summary>Passes here, but MaxDividends says hold or sell (${clash.length})</summary>${table(clash, 'MaxDividends view', c => esc(maxWhy(c)))}</details>` : ''}
+      ${no.length ? `<details style="margin-top:10px"><summary>MaxDividends buys that don't pass here (${no.length})</summary>${table(no, 'Why not', c => chip(c.status) + ' ' + esc([...c.fails, ...c.dataIssues].join('; ')))}</details>` : ''}
+      <p class="note">${unseen.length ? `Buys this screen doesn't cover yet: ${esc(unseen.join(', '))}. ` : ''}${MAX.skipped ? MAX.skipped + ' foreign-listed companies on the list are left out. ' : ''}Private to this browser.</p>
+      <div class="row">${pick}<button class="btn" id="maxCopy">Copy list for the daily email</button><button class="btn" id="maxDel">Remove</button><span class="small" id="maxMsg"></span></div>`;
+  }
+  const say = (t, bad) => { const m = byId('maxMsg'); if (m) m.innerHTML = t; else if (bad) alert(t); };
+  byId('maxFile').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const got = parseMax(await readXlsx(await f.arrayBuffer()), f.name);
+      localStorage.setItem(MAXKEY, JSON.stringify(got));
+    } catch (err) { alert('Could not load that file. ' + err.message); return; }
+    refreshMax();
+  };
+  if (!MAX) return;
+  el.querySelectorAll('tbody tr').forEach(tr => tr.onclick = () => openDetail(tr.dataset.sym));
+  byId('maxDel').onclick = () => { localStorage.removeItem(MAXKEY); refreshMax(); };
+  byId('maxCopy').onclick = async () => {
+    const [user, repo] = [location.hostname.split('.')[0], location.pathname.split('/')[1]];
+    const link = location.hostname.endsWith('github.io') ? `<a href="https://github.com/${esc(user)}/${esc(repo)}/settings/secrets/actions/MAXDIV_LIST" target="_blank" rel="noopener">MAXDIV_LIST secret on GitHub</a>` : 'MAXDIV_LIST secret on GitHub';
+    try { await navigator.clipboard.writeText(JSON.stringify(MAX)); say('Copied. Paste it into the ' + link + '.'); }
+    catch { say('This browser blocked copying. Try it on a computer.'); }
+  };
+}
+function refreshMax() { applyMax(); renderOverview(); renderScreener(); }
+
 // ---------- screener ----------
 const COLS = [
-  ['sym', 'Company'], ['status', 'Result'], ['score', 'Score'], ['sleeve', 'Type'], ['price', 'Price'], ['revCagr', 'Revenue growth'],
-  ['pe', 'P/E'], ['medPE', 'Usual P/E'], ['divYield', 'Yield'], ['payout', 'Payout'], ['yearsOfIncreases', 'Yrs raised'], ['bandPos', 'Bands'], ['supportDist', 'Above support'], ['earnings', 'Next earnings'], ['why', 'Notes']];
+  ['sym', 'Company'], ['status', 'Result'], ['score', 'Score'], ['divScore', 'Dividend score'], ['sleeve', 'Type'], ['maxR', 'MaxDividends'], ['price', 'Price'], ['revCagr', 'Revenue growth'],
+  ['pe', 'P/E'], ['medPE', 'Usual P/E'], ['divYield', 'Yield'], ['payout', 'Payout'], ['raiseYears', 'Yrs raised'], ['bandPos', 'Bands'], ['supportDist', 'Above support'], ['earnings', 'Next earnings'], ['why', 'Notes']];
 let sortKey = 'score', sortDir = -1;
 function renderScreener() {
   const secs = [...new Set(S.companies.map(c => c.sector).filter(Boolean))].sort();
@@ -88,7 +226,7 @@ function renderScreener() {
     <select id="fl"><option value="">Growth and value</option><option value="growth">Growth</option><option value="value">Value</option></select>
     <select id="fc"><option value="">All sectors</option>${secs.map(s => `<option>${esc(s)}</option>`).join('')}</select>
     <label class="row small"><input type="checkbox" id="fd"> Pays a dividend</label><label class="row small"><input type="checkbox" id="fn"> Near support or lower band</label></div>
-    <div class="wrap"><table class="tbl" id="st"><thead><tr>${COLS.map(([k, l]) => `<th data-k="${k}" class="${k === 'sym' || k === 'why' ? 'l' : ''}">${l}</th>`).join('')}</tr></thead><tbody></tbody></table></div>
+    <div class="wrap"><table class="tbl" id="st"><thead><tr>${COLS.filter(([k]) => k !== 'maxR' || MAX).map(([k, l]) => `<th data-k="${k}" class="${k === 'sym' || k === 'why' ? 'l' : ''}">${l}</th>`).join('')}</tr></thead><tbody></tbody></table></div>
     <p class="note">Click a column to sort and a row for details. "Usual P/E" is the median of the last few year-end P/Es. "Bands" and "Above support" are timing hints and are not part of the score.</p>`;
   ['q', 'fs', 'fl', 'fc', 'fd', 'fn'].forEach(id => byId(id).oninput = fillScreener);
   byId('st').querySelector('thead').onclick = e => { const k = e.target.dataset.k; if (!k || k === 'why') return; sortDir = sortKey === k ? -sortDir : -1; sortKey = k; fillScreener(); };
@@ -99,8 +237,8 @@ function fillScreener() {
   const q = byId('q').value.toLowerCase(), fs = byId('fs').value, fl = byId('fl').value, fc = byId('fc').value, fd = byId('fd').checked, fn = byId('fn').checked;
   const list = S.companies.filter(c => (!q || c.sym.toLowerCase().includes(q) || (c.name || '').toLowerCase().includes(q)) && (!fs || c.status === fs) && (!fl || c.sleeve === fl) && (!fc || c.sector === fc) && (!fd || c.divYield > 0) && (!fn || nearBuy(c)))
     .sort((a, b) => { const x = a[sortKey], y = b[sortKey]; return x == null ? 1 : y == null ? -1 : (x > y ? 1 : x < y ? -1 : 0) * sortDir; });
-  byId('st').querySelector('tbody').innerHTML = list.map(c => `<tr data-sym="${esc(c.sym)}"><td><b>${esc(c.sym)}</b> <span class="muted small">${esc((c.name || '').slice(0, 28))}</span></td><td>${chip(c.status)}</td><td><b>${c.score}</b></td><td>${sleeveChip(c.sleeve)}</td>
-    <td>${money(c.price)}</td><td>${pct(c.revCagr)}</td><td>${num(c.pe)}</td><td>${num(c.medPE)}</td><td>${pct(c.divYield)}</td><td>${pct(c.payout, 0)}</td><td>${c.yearsOfIncreases || '–'}</td><td>${bandChip(c)}</td><td>${pct(c.supportDist)}</td><td>${c.earnings ? day(c.earnings) : '–'}</td>
+  byId('st').querySelector('tbody').innerHTML = list.map(c => `<tr data-sym="${esc(c.sym)}"><td><b>${esc(c.sym)}</b> <span class="muted small">${esc((c.name || '').slice(0, 28))}</span></td><td>${chip(c.status)}</td><td><b>${c.score}</b></td><td>${c.divScore ?? '–'}</td><td>${sleeveChip(c.sleeve)}</td>${MAX ? `<td>${maxChip(c)}</td>` : ''}
+    <td>${money(c.price)}</td><td>${pct(c.revCagr)}</td><td>${num(c.pe)}</td><td>${num(c.medPE)}</td><td>${pct(c.divYield)}</td><td>${pct(c.payout, 0)}</td><td>${c.raiseYears || '–'}</td><td>${bandChip(c)}</td><td>${pct(c.supportDist)}</td><td>${c.earnings ? day(c.earnings) : '–'}</td>
     <td class="why">${esc([...c.fails, ...c.dataIssues, ...c.notes].join('; '))}</td></tr>`).join('');
 }
 
@@ -135,12 +273,13 @@ async function openDetail(sym) {
   body.innerHTML = `<div class="dhead">${ring(d.score)}<div><h2>${esc(sym)} <span class="muted" style="font-weight:400">${esc(m.name)}</span></h2>
     <div class="row small">${chip(d.status)} ${sleeveChip(d.sleeve)} <span class="muted">${esc(m.sector || '')} · ${esc(m.industry || '')} · ${big(m.cap)}</span></div></div><button class="x" onclick="detail.close()" aria-label="Close">×</button></div>
   <div class="dbody">
+    ${company(sym)?.md ? `<div class="flag ${company(sym).maxR === 'Buy' ? 'good' : company(sym).maxR === 'Sell' ? 'bad' : ''}">MaxDividends (${esc(monthName(MAX.month))}): <b>${esc(company(sym).maxR)}</b>. ${esc(maxWhy(company(sym)))}</div>` : ''}
     ${[...d.fails.map(f => `<div class="flag bad">Fails: ${esc(f)}</div>`), ...d.dataIssues.map(f => `<div class="flag">Data check: ${esc(f)}. Confirm on the company's latest filing.</div>`), ...d.notes.map(f => `<div class="flag">${esc(f)}</div>`)].join('')}
     <div class="dates" style="margin:12px 0">
       <div><span class="muted small">Price (${day(m.asOf)})</span><b>${money(m.price)}</b><span class="small muted">52-wk ${money(m.lo52)}–${money(m.hi52)}</span></div>
       <div><span class="muted small">Next earnings</span><b>${day(m.earnings)}</b><span class="small muted">${m.earnings ? (daysTo(m.earnings) === 0 ? 'today' : daysTo(m.earnings) === 1 ? 'tomorrow' : daysTo(m.earnings) > 0 ? 'in ' + daysTo(m.earnings) + ' days' : 'passed') : ''}</span></div>
       <div><span class="muted small">Ex-dividend / paid</span><b>${day(m.exDiv)}</b><span class="small muted">${m.payDate ? 'paid ' + day(m.payDate) : ''}</span></div>
-      <div><span class="muted small">Dividend</span><b>${m.dps ? money(m.dps) + '/yr · ' + pct(m.divYield) : 'None'}</b><span class="small muted">${m.yearsOfIncreases ? m.yearsOfIncreases + ' yrs of raises (approx.)' : ''}</span></div>
+      <div><span class="muted small">Dividend</span><b>${m.dps ? money(m.dps) + '/yr · ' + pct(m.divYield) : 'None'}</b><span class="small muted">${m.raiseYears ? m.raiseYears + ' yrs of raises (approx.)' : ''}</span></div>
       <div><span class="muted small">Analyst target (${m.analysts || 0})</span><b>${money(m.target)}</b><span class="small muted">${up != null ? (up >= 0 ? '+' : '') + pct(up) + ' · ' : ''}${esc(m.rating || '')}</span></div>
     </div>
     ${d.tech ? `<div class="card" style="margin-bottom:14px"><h3 style="margin-top:0">Last 12 months: Bollinger Bands and support</h3>
@@ -150,6 +289,8 @@ async function openDetail(sym) {
     <div class="grid g2">
       <div class="card"><h3 style="margin-top:0">Score breakdown</h3><div class="bars">${Object.entries(PARTS).map(([k, l]) => `<div class="b"><span>${l}</span><div class="track"><div class="fill" style="width:${d.parts[k] ?? 0}%;background:${d.parts[k] == null ? 'transparent' : d.parts[k] >= 70 ? 'var(--good)' : d.parts[k] >= 40 ? 'var(--warn)' : 'var(--bad)'}"></div></div><b>${d.parts[k] ?? '–'}</b></div>`).join('')}</div>
         <p class="note">${d.sleeve === 'growth' ? 'Growth' : 'Value'} weights. ${d.type !== 'standard' ? 'Scored with ' + d.type + ' rules.' : ''}</p></div>
+      ${d.div ? `<div class="card"><h3 style="margin-top:0">Dividend score: ${d.div.score ?? '–'} ${divChip(d.div)}</h3><div class="bars">${Object.entries(DPARTS).map(([k, l]) => `<div class="b"><span>${l}</span><div class="track"><div class="fill" style="width:${d.div.parts[k] ?? 0}%;background:${d.div.parts[k] >= 70 ? 'var(--good)' : d.div.parts[k] >= 40 ? 'var(--warn)' : 'var(--bad)'}"></div></div><b>${d.div.parts[k] ?? '–'}</b></div>`).join('')}</div>
+        <p class="note">${d.div.fails.length ? 'Fails: ' + esc(d.div.fails.join('; ')) + '. ' : ''}King Inspector-style rules, separate from the main score.</p></div>` : ''}
       <div class="card"><h3 style="margin-top:0">Price, 5 years (weekly)</h3><div class="chart"><canvas id="cPrice"></canvas></div></div>
       <div class="card"><h3 style="margin-top:0">Revenue and profit by year</h3><div class="chart"><canvas id="cFin"></canvas></div></div>
       <div class="card"><h3 style="margin-top:0">Dividends per share by year</h3>${m.paysDividend ? '<div class="chart"><canvas id="cDiv"></canvas></div>' : '<p class="muted">Pays no dividend. Its profits stay in the business.</p>'}</div>
@@ -310,12 +451,13 @@ function renderAbout() {
   const R = S.rules;
   byId('about').innerHTML = `<div class="card" style="max-width:820px">
   <h2>How the screen works</h2>
-  <p>Every weekday morning the screen reads Yahoo Finance data for about 100 large US companies and rates each one from 0 to 100.</p>
+  <p>Every weekday morning the screen reads Yahoo Finance data for ${S.companies.length} US companies and rates each one from 0 to 100.</p>
   <h3>Must-pass rules</h3><ul class="list">
   <li>Profit over the last 12 months.</li><li>Positive free cash flow (operating cash flow for utilities and REITs).</li>
   <li>Net debt no more than 4x EBITDA (6x for utilities, 7x for REITs). Banks and insurers need equity of at least 5% of assets instead.</li>
   <li>Dividends no more than 75% of profit (85% of cash flow for REITs).</li><li>At least ${R.minAnnualReports} years of results, or it goes on the watchlist.</li></ul>
   <h3>Score</h3><p>Five parts: growth, quality, balance sheet, price and dividend. Growth companies (revenue up at least ${pct(R.growthSleeveMinRevenueCagr, 0)} a year) weight growth and quality most. Value companies weight price and dividend more. A score of ${R.buyScore}+ passes.</p>
+  ${S.dividendRules ? `<h3>Dividend score</h3><p>A second score for companies that pay a dividend, modeled on King Inspector: growth ${S.dividendRules.weights.growth}%, dividend ${S.dividendRules.weights.dividend}%, safety ${S.dividendRules.weights.safety}%, value ${S.dividendRules.weights.value}%. "Strong" needs ${S.dividendRules.strongScore}+, every part at ${S.dividendRules.minPart}+, and a dividend no more than ${pct(S.dividendRules.maxPayout, 0)} of free cash flow (operating cash flow for REITs, profit for banks, insurers and utilities). REITs and utilities must also yield more than the 10-year Treasury${S.treasury10y ? ' (now ' + pct(S.treasury10y, 2) + ')' : ''}. It does not change the main score. "Yrs raised" and the dividend score leave out one-time special dividends.</p>` : ''}
   <h3>Check data</h3><p>When Yahoo's numbers look impossible or are missing, the company is marked "Check data" rather than failed. Confirm those on the company's own filings.</p>
   <h3>Limits</h3><p>${pct(R.stockCap, 0)} per stock or sector fund, ${pct(R.etfCap, 0)} per broad fund (warning at ${pct(R.etfWarn, 0)}). Funds on the same index share one limit. Over-limit companies still appear, labeled.</p>
   <h3>Bands and support</h3><p>Bollinger Bands use the last 20 trading days: the average, plus and minus 2 standard deviations. Support levels are recent lows the price turned up from, grouped when within 2%. "Near support" means within ${pct(R.nearSupportPct ?? .03, 0)} above it, or in the bottom ${pct(R.nearLowerBand ?? .15, 0)} of the bands. These help with timing among companies that already pass. They do not change scores.</p>
@@ -332,6 +474,6 @@ function renderAbout() {
   if (S.stale.length) warns.push(`Yahoo did not respond for ${S.stale.length} companies, so their saved data was used: ${S.stale.join(', ')}.`);
   if (daysTo(S.asOf) < -5) warns.push('Prices are more than five days old. The daily update may have stopped.');
   byId('banner').innerHTML = warns.map(w => `<div class="warn">${esc(w)}</div>`).join('');
-  const go = () => { renderOverview(); renderScreener(); renderCalendar(); renderAbout(); const t = location.hash.slice(1); if (t.startsWith('co=')) openDetail(decodeURIComponent(t.slice(3))); else if (t) document.querySelector(`nav button[data-tab="${t}"]`)?.click(); };
+  const go = () => { applyMax(); renderOverview(); renderScreener(); renderCalendar(); renderAbout(); const t = location.hash.slice(1); if (t.startsWith('co=')) openDetail(decodeURIComponent(t.slice(3))); else if (t) document.querySelector(`nav button[data-tab="${t}"]`)?.click(); };
   if (window.Chart) go(); else window.addEventListener('load', go);
 })();

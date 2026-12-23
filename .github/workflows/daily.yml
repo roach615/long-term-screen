@@ -24,7 +24,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     outputs:
       skip: ${{ steps.guard.outputs.skip }}
     steps:
@@ -61,6 +61,7 @@ jobs:
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          MAXDIV_LIST: ${{ secrets.MAXDIV_LIST }}
         run: python email_report.py
       - name: Remember that today's screen ran
         if: steps.guard.outputs.skip != 'true'
